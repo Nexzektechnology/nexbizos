@@ -6,11 +6,13 @@ Use Node.js 24 or newer. Double-click `Start NEXBIZOS.cmd` to start the backgrou
 
 ## Records and controls
 
-Business registration creates a tenant and its owner. Users added by that owner share the tenant. Owners manage members and approve purchases. Managers can create products, purchasing drafts, receipts, expenses and tasks. Cashiers can create customers and sales and collect payments. All members can currently read their tenant's operational records. Owner access is required for the complete JSON export. Actor permissions and tenant scope are checked on every write.
+Business registration creates a tenant and its owner. Users added by that owner share the tenant. Owners manage members and approve purchases. Managers can create and edit products, purchasing drafts, receipts, expenses and tasks, and reconcile stock counts. Cashiers can create and update customers, create sales and collect payments. Cashiers can read operational sales and stock records within their tenant. Their API responses exclude product costs, inventory values, supplier purchasing records, expenses and private ledger balances. Owner access is required for the complete JSON export. Actor permissions and tenant scope are checked on every write.
 
 The stock count is the sum of recorded movements. Inventory value is allocated proportionally using integer minor units, with the remaining value allocated on the last unit sold. Each sale, return and purchase receipt commits its records, movements, journal and audit entries within one database transaction. Request keys prevent duplicate writes when a request is repeated with the same body and key. Duplicate keys with different requests are rejected.
 
-Purchasing currently assumes payment at goods receipt. A full-sale return restores every item and reverses the revenue and inventory cost. A credit-sale return also reverses received customer payments and the outstanding balance. Confirm the physical return and refund before recording it. Partial returns and supplier credit require further workflows.
+Purchasing currently assumes payment at goods receipt. Returns can cover any remaining quantity on a sale. Each return reduces the unpaid balance first, then records a refund for the excess. The receipt shows the original and net totals, returned quantities, refunded cash and return history. Inventory cost is allocated from the remaining sold cost so repeated partial returns reconcile exactly. Existing full-return transactions remain readable. Confirm the physical return and the displayed refund before recording it. Supplier credit requires a further workflow.
+
+Product edits apply to future sales. Stored sales retain the original item name and price. Archiving a product removes it from checkout while preserving stock and history. Stock counts record the physical quantity, reason and a matching inventory adjustment journal. Stale stock counts and record edits are rejected for review against the latest state.
 
 ## Recovery and verification
 

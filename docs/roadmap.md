@@ -8,13 +8,13 @@
 | Logo, wordmark, icons, palette and brand configuration | Supplied in the brand kit |
 | Constitution, architecture and module map | Founding specifications documented |
 | Application | New Node.js 24 and SQLite implementation, served locally with persistent records |
-| Commerce | Product basket, checkout, cash and credit sales, receipts and full-sale returns |
-| Inventory | Opening stock, movement-derived balances, reorder levels, paid purchase receipts and exact inventory value allocation |
-| Customers | Shared records, purchase history, credit balances and payment collection |
+| Commerce | Product basket, checkout, cash and credit sales, receipts, partial/full returns, refund preview and order search |
+| Inventory | Opening stock, product editing and archiving, movement history, count reconciliation, reorder levels, paid purchase receipts and exact inventory value allocation |
+| Customers | Shared editable records, purchase history, credit balances and payment collection |
 | Finance | Balanced transaction journals, cash movement, receivables, recorded costs, expenses and owner JSON export |
 | Procurement | Supplier named on each draft, owner approval and goods receipt with cash payment |
 | Operations | Operational tasks with completion and due dates |
-| Team | Individual logins, owner/manager/cashier write permissions, password changes and owner-controlled member deactivation |
+| Team | Individual logins, owner/manager/cashier write permissions, cashier cost/finance read restrictions, password changes and owner-controlled member deactivation |
 | Intelligence | Deterministic stock reorder recommendations, customer balances and draft purchase creation |
 | Verification | Automated transaction and access checks passed. Browser onboarding and checkout passed. Mobile, tablet and desktop layouts reviewed |
 | Product domain, support and trademark clearance | Pending verification or commissioning |
@@ -27,6 +27,6 @@ The first working local release is implemented. Start with `npm start` and use *
 
 ## Next product milestone
 
-Extend the working sale-to-stock-to-cash foundation with multiple locations, stock transfers, partial returns, tax configuration, supplier payables, bank reconciliation and externally connected payment methods. Add account recovery, granular read permissions and production monitoring. The Docker preparation supports an initial controlled release on the selected host after DNS, HTTPS, off-host backups and the external smoke test are verified.
+Extend the working sale-to-stock-to-cash foundation with multiple locations, stock transfers, tax configuration, supplier payables, bank reconciliation and externally connected payment methods. Add account recovery, configurable permission sets and production monitoring. The Docker preparation supports an initial controlled release on the selected host after DNS, HTTPS, off-host backups and the external smoke test are verified.
 
 The current intelligence uses transparent rules against recorded business data. External messaging, campaign execution, language-model integration, scheduled automation, ecommerce storefronts, payroll, HR, attendance, logistics, multi-entity consolidation and industry-specific workflows remain future implementation milestones. The formal brand modules describe the product direction. Each capability needs its own complete workflow and verification before it is advertised as available.

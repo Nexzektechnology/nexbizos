@@ -20,7 +20,7 @@ The named `business-data` volume stores accounts, sessions and business records.
 
 GitHub Actions checks JavaScript syntax, integration tests, the application Docker build, container health and Compose configuration on every push and pull request. The application serves its source directly. The Docker image is its deployable build artifact.
 
-Owner and manager writes are enforced at the server boundary. All active members can currently read operational records within their business, including finance. Owners can disable team members and revoke their sessions. Users can change their password in Settings, which signs out their other sessions. Account recovery through email, finer read permissions and automated notifications remain future work.
+Owner and manager writes are enforced at the server boundary. Cashier responses omit product costs, inventory values, supplier purchasing records, expenses and private account balances. Owners can disable team members and revoke their sessions. Users can change their password in Settings, which signs out their other sessions. Account recovery through email, additional permission configuration and automated notifications remain future work.
 
 ## Backup and restore
 
