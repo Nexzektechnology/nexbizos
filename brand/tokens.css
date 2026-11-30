@@ -1,0 +1,31 @@
+:root {
+  --nexbizos-midnight-navy: #101827;
+  --nexbizos-electric-blue: #2563eb;
+  --nexbizos-cloud-white: #f8fafc;
+  --nexbizos-intelligence-teal: #14b8a6;
+
+  --nexbizos-surface: var(--nexbizos-cloud-white);
+  --nexbizos-text: var(--nexbizos-midnight-navy);
+  --nexbizos-text-muted: #475569;
+  --nexbizos-link: #1d4ed8;
+  --nexbizos-action: var(--nexbizos-electric-blue);
+  --nexbizos-action-hover: #1d4ed8;
+  --nexbizos-on-action: var(--nexbizos-cloud-white);
+  --nexbizos-focus: var(--nexbizos-electric-blue);
+  --nexbizos-intelligence-text: #0f766e;
+  --nexbizos-intelligence-surface: #ccfbf1;
+  --nexbizos-font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="dark"] {
+  --nexbizos-surface: var(--nexbizos-midnight-navy);
+  --nexbizos-text: var(--nexbizos-cloud-white);
+  --nexbizos-text-muted: #cbd5e1;
+  --nexbizos-link: #93b4ff;
+  --nexbizos-action: #93b4ff;
+  --nexbizos-action-hover: #b7ccff;
+  --nexbizos-on-action: var(--nexbizos-midnight-navy);
+  --nexbizos-focus: #93b4ff;
+  --nexbizos-intelligence-text: #5eead4;
+  --nexbizos-intelligence-surface: #073a39;
+}

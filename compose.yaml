@@ -1,0 +1,48 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3100
+      NEXBIZOS_ORIGIN: https://${NEXBIZOS_DOMAIN:?Set NEXBIZOS_DOMAIN in .env}
+      NEXBIZOS_ALLOW_REGISTRATION: ${NEXBIZOS_ALLOW_REGISTRATION:-1}
+    volumes:
+      - business-data:/app/.data
+      - business-backups:/app/backups
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    stop_grace_period: 15s
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      NEXBIZOS_DOMAIN: ${NEXBIZOS_DOMAIN:?Set NEXBIZOS_DOMAIN in .env}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy-data:/data
+      - proxy-config:/config
+    networks:
+      - internal
+    depends_on:
+      app:
+        condition: service_healthy
+networks:
+  internal:
+volumes:
+  business-data:
+  business-backups:
+  proxy-data:
+  proxy-config:

@@ -1,0 +1,43 @@
+{
+  "name": "NEXBIZOS",
+  "descriptor": "The Unified Business Operating System",
+  "shortDescriptor": "The Operating System for Business.",
+  "primaryTagline": "Your entire business. One intelligent system.",
+  "secondaryTagline": "Sell. Manage. Automate. Grow.",
+  "promise": "Everything your business needs. One intelligent system.",
+  "owner": "Nexzek Technology",
+  "endorsement": "A Nexzek Technology product.",
+  "modulePrefix": "NexBizOS",
+  "intelligenceName": "NEXBIZOS INTELLIGENCE",
+  "autopilotName": "NEXBIZOS AUTOPILOT",
+  "colours": {
+    "midnightNavy": "#101827",
+    "electricBlue": "#2563EB",
+    "cloudWhite": "#F8FAFC",
+    "intelligenceTeal": "#14B8A6"
+  },
+  "assets": {
+    "lockup": "assets/nexbizos-lockup.svg",
+    "lockupReverse": "assets/nexbizos-lockup-reverse.svg",
+    "lockupMono": "assets/nexbizos-lockup-mono.svg",
+    "wordmark": "assets/nexbizos-wordmark.svg",
+    "symbol": "assets/nexbizos-symbol.svg",
+    "symbolMono": "assets/nexbizos-symbol-mono.svg",
+    "symbolReverse": "assets/nexbizos-symbol-reverse.svg",
+    "loading": "assets/nexbizos-loading.svg",
+    "faviconSvg": "assets/favicon.svg",
+    "faviconIco": "assets/favicon.ico",
+    "appleTouchIcon": "assets/apple-touch-icon.png",
+    "appIcon192": "assets/app-icon-192.png",
+    "appIcon512": "assets/app-icon-512.png",
+    "appIconMaskable": "assets/app-icon-maskable-512.png",
+    "socialAvatar": "assets/social-avatar-1024.png"
+  },
+  "website": {
+    "url": null
+  },
+  "support": {
+    "email": null,
+    "url": null
+  }
+}

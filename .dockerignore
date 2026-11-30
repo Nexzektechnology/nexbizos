@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!package.json
+!server.js
+!public/
+!public/**
+!brand/
+!brand/**
+!scripts/
+!scripts/backup.mjs

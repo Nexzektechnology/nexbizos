@@ -1,0 +1,368 @@
+import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { readFileSync, mkdirSync } from 'node:fs';
+import { resolve, extname } from 'node:path';
+
+const root = import.meta.dirname;
+const production = process.env.NODE_ENV === 'production';
+const configuredOrigin = process.env.NEXBIZOS_ORIGIN;
+if (production && (!configuredOrigin || new URL(configuredOrigin).protocol !== 'https:' || new URL(configuredOrigin).origin !== configuredOrigin)) {
+  throw new Error('Set NEXBIZOS_ORIGIN to the exact HTTPS origin before starting production.');
+}
+const secureCookie = production || process.env.NEXBIZOS_SECURE_COOKIE === '1';
+const dataDir = process.env.NEXBIZOS_DATA_DIR || resolve(root, '.data');
+mkdirSync(dataDir, { recursive: true });
+const db = new DatabaseSync(resolve(dataDir, 'nexbizos.sqlite'));
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
+CREATE TABLE IF NOT EXISTS businesses(id TEXT PRIMARY KEY,name TEXT NOT NULL,currency TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,tenant TEXT NOT NULL REFERENCES businesses(id),email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,tenant TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS records_scope ON records(tenant,type);
+CREATE TABLE IF NOT EXISTS movements(id TEXT PRIMARY KEY,tenant TEXT NOT NULL,product TEXT NOT NULL,quantity INTEGER NOT NULL,source TEXT NOT NULL,created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS movements_scope ON movements(tenant,product);
+CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY,tenant TEXT NOT NULL,account TEXT NOT NULL,amount INTEGER NOT NULL,source TEXT NOT NULL,created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS requests(tenant TEXT NOT NULL,key TEXT NOT NULL,path TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(tenant,key));
+CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY,tenant TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,created TEXT NOT NULL);
+`);
+if (!db.prepare('PRAGMA table_info(users)').all().some(column=>column.name==='disabled')) {
+  db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0');
+}
+const now = () => new Date().toISOString();
+const id = () => randomUUID();
+const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
+const text = (value, label, max = 200) => {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) fail(`Enter a valid ${label}.`);
+  return value.trim();
+};
+const integer = (value, label, min = 0, max = 1_000_000_000) => {
+  if (!Number.isSafeInteger(value) || value < min || value > max) fail(`Enter a valid ${label}.`);
+  return value;
+};
+function hash(password) {
+  text(password, 'password', 200);
+  if (password.length < 12) fail('Use a password with at least 12 characters.');
+  const salt = randomBytes(16).toString('hex');
+  return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
+}
+function validPassword(password, stored) {
+  if (typeof password !== 'string' || password.length > 200) return false;
+  const [salt, key] = stored.split(':');
+  return timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(key, 'hex'));
+}
+function transaction(work) {
+  db.exec('BEGIN IMMEDIATE');
+  try { const result = work(); db.exec('COMMIT'); return result; }
+  catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+function rows(tenant, type) {
+  return db.prepare('SELECT * FROM records WHERE tenant=? AND type=? ORDER BY created DESC,rowid DESC').all(tenant, type).map(row => ({ ...JSON.parse(row.data), id: row.id, created: row.created }));
+}
+function record(tenant, type, key) {
+  text(key,'record identifier',100);
+  const row = db.prepare('SELECT * FROM records WHERE tenant=? AND type=? AND id=?').get(tenant, type, key);
+  if (!row) fail('Record was not found.', 404);
+  return { ...JSON.parse(row.data), id: row.id, created: row.created };
+}
+function save(tenant, type, data, key = id()) {
+  db.prepare('INSERT INTO records VALUES(?,?,?,?,?)').run(key, tenant, type, JSON.stringify(data), now());
+  return key;
+}
+function update(tenant, type, key, data) {
+  db.prepare('UPDATE records SET data=? WHERE tenant=? AND type=? AND id=?').run(JSON.stringify(data), tenant, type, key);
+}
+function stock(tenant, product) {
+  return db.prepare('SELECT COALESCE(SUM(quantity),0) AS quantity FROM movements WHERE tenant=? AND product=?').get(tenant, product).quantity;
+}
+function move(tenant, product, quantity, source) {
+  db.prepare('INSERT INTO movements VALUES(?,?,?,?,?,?)').run(id(), tenant, product, quantity, source, now());
+}
+function post(tenant, source, entries) {
+  if (entries.some(([,amount]) => !Number.isSafeInteger(amount))) fail('Transaction exceeds the supported monetary precision.');
+  if (entries.reduce((sum, [, amount]) => sum + amount, 0) !== 0) fail('Unbalanced journal.');
+  for (const [account, amount] of entries) db.prepare('INSERT INTO ledger VALUES(?,?,?,?,?,?)').run(id(), tenant, account, amount, source, now());
+}
+function audit(user, action, target) {
+  db.prepare('INSERT INTO audit VALUES(?,?,?,?,?,?)').run(id(), user.tenant, user.id, action, target, now());
+}
+function authorize(user, roles) { if (!roles.includes(user.role)) fail('Your role does not permit this action.', 403); }
+function session(user, res) {
+  const token = randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token, user.id, Date.now() + 86400000);
+  db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());
+  res.setHeader('Set-Cookie', `nexbizos_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secureCookie ? '; Secure' : ''}`);
+}
+function snapshot(user) {
+  const tenant = user.tenant;
+  const business = db.prepare('SELECT * FROM businesses WHERE id=?').get(tenant);
+  const products = rows(tenant, 'product').map(product => ({ ...product, stock: stock(tenant, product.id) }));
+  const sales = rows(tenant, 'sale');
+  const customers = rows(tenant, 'customer');
+  const payments = rows(tenant, 'payment');
+  const expenses = rows(tenant, 'expense');
+  const purchases = rows(tenant, 'purchase');
+  const accounts = db.prepare('SELECT account,SUM(amount) AS balance FROM ledger WHERE tenant=? GROUP BY account').all(tenant);
+  return { user: { id: user.id, name: user.name, email: user.email, role: user.role }, business, products, sales, customers, payments, expenses, purchases,
+    tasks: rows(tenant, 'task'), accounts,
+    team: user.role === 'owner' ? db.prepare('SELECT id,name,email,role,disabled FROM users WHERE tenant=?').all(tenant) : [],
+    audit: ['owner', 'manager'].includes(user.role) ? db.prepare('SELECT a.*,u.name AS actor_name FROM audit a JOIN users u ON a.actor=u.id WHERE a.tenant=? ORDER BY a.rowid DESC LIMIT 100').all(tenant) : [],
+  };
+}
+const attempts = new Map();
+function mutate(user, path, body) {
+  const t = user.tenant;
+  if (path === '/api/products') {
+    authorize(user, ['owner', 'manager']);
+    const sku = text(body.sku, 'SKU', 60);
+    if (rows(t, 'product').some(p => p.sku.toLowerCase() === sku.toLowerCase())) fail('This SKU already exists.');
+    const quantity = integer(body.quantity, 'opening stock',0,1000000);
+    const cost = integer(body.cost, 'cost');
+    const product = { name: text(body.name, 'product name'), sku, price: integer(body.price, 'price'), cost, value: quantity * cost, reorder: integer(body.reorder, 'reorder level'), supplier: String(body.supplier || '').slice(0, 200) };
+    const key = save(t, 'product', product);
+    if (quantity) {
+      move(t, key, quantity, key);
+      post(t, key, [['inventory', quantity * product.cost], ['equity', -quantity * product.cost]]);
+    }
+    audit(user, 'Created product', product.name); return { id: key };
+  }
+  if (path === '/api/customers') {
+    authorize(user, ['owner', 'manager', 'cashier']);
+    const key = save(t, 'customer', { name: text(body.name, 'customer name'), email: String(body.email || '').slice(0, 200), phone: String(body.phone || '').slice(0, 60) });
+    audit(user, 'Created customer', body.name); return { id: key };
+  }
+  if (path === '/api/sales') {
+    authorize(user, ['owner', 'manager', 'cashier']);
+    if (!Array.isArray(body.items) || !body.items.length || body.items.length > 100) fail('Add at least one product.');
+    if (new Set(body.items.map(i => i.product)).size !== body.items.length) fail('Combine duplicate items.');
+    const items = body.items.map(item => {
+      if (!item || typeof item!=='object') fail('Enter a valid sale item.');
+      const p = record(t, 'product', item.product);
+      const quantity = integer(item.quantity, 'quantity', 1, 100000);
+      if (stock(t, p.id) < quantity) fail(`Insufficient stock for ${p.name}.`);
+      const available = stock(t, p.id);
+      const value = p.value ?? available * p.cost;
+      const costTotal = Number((BigInt(value)*BigInt(quantity)*2n+BigInt(available))/(2n*BigInt(available)));
+      return { product: p.id, name: p.name, quantity, price: p.price, cost: p.cost, costTotal };
+    });
+    const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    if (!Number.isSafeInteger(total)) fail('This sale exceeds the supported monetary precision.');
+    const paid = integer(body.paid, 'payment amount', 0, total);
+    const customer = body.customer ? record(t, 'customer', body.customer).id : null;
+    if (paid < total && !customer) fail('Choose a customer for a sale on credit.');
+    const key = save(t, 'sale', { items, total, paid, customer, status: 'completed' });
+    const cost = items.reduce((sum, item) => sum + item.costTotal, 0);
+    for (const item of items) {
+      const product = record(t, 'product', item.product);
+      const value = product.value ?? stock(t,product.id)*product.cost;
+      move(t, item.product, -item.quantity, key);
+      update(t,'product',product.id,{...product,value:value-item.costTotal});
+    }
+    post(t, key, [['cash', paid], ['receivables', total - paid], ['sales', -total], ['cost_of_sales', cost], ['inventory', -cost]]);
+    audit(user, 'Completed sale', key); return { id: key };
+  }
+  if (path === '/api/returns') {
+    authorize(user, ['owner', 'manager']);
+    const sale = record(t, 'sale', body.sale);
+    if (sale.status !== 'completed') fail('This sale has already been returned.');
+    const collected = rows(t, 'payment').filter(p=>p.sale===sale.id).reduce((sum,p)=>sum+p.amount,0);
+    for (const item of sale.items) {
+      const product = record(t,'product',item.product);
+      const value = product.value ?? stock(t,product.id)*product.cost;
+      move(t, item.product, item.quantity, sale.id);
+      const quantity = stock(t,product.id);
+      const restored = value + (item.costTotal ?? item.cost*item.quantity);
+      update(t,'product',product.id,{...product,value:restored,cost:Math.round(restored/quantity)});
+    }
+    const cost = sale.items.reduce((sum, item) => sum + (item.costTotal ?? item.cost * item.quantity), 0);
+    post(t, sale.id, [['cash', -(sale.paid+collected)], ['receivables', -(sale.total - sale.paid-collected)], ['sales', sale.total], ['cost_of_sales', -cost], ['inventory', cost]]);
+    update(t, 'sale', sale.id, { ...sale, status: 'returned' });
+    audit(user, 'Returned sale', sale.id); return { id: sale.id };
+  }
+  if (path === '/api/payments') {
+    authorize(user, ['owner', 'manager', 'cashier']);
+    const sale = record(t, 'sale', body.sale);
+    if (sale.status !== 'completed') fail('This sale is returned.');
+    const collected = rows(t, 'payment').filter(p => p.sale === sale.id).reduce((sum,p) => sum+p.amount, 0);
+    const amount = integer(body.amount, 'payment', 1, sale.total - sale.paid - collected);
+    const key = save(t, 'payment', { sale: sale.id, amount });
+    post(t, key, [['cash', amount], ['receivables', -amount]]);
+    audit(user, 'Collected payment', sale.id); return { id: key };
+  }
+  if (path === '/api/purchases') {
+    authorize(user, ['owner', 'manager']);
+    const p = record(t, 'product', body.product);
+    const key = save(t, 'purchase', { product: p.id, name: p.name, quantity: integer(body.quantity, 'quantity', 1, 100000), cost: integer(body.cost, 'unit cost'), supplier: text(body.supplier, 'supplier'), status: 'draft' });
+    audit(user, 'Drafted purchase', key); return { id: key };
+  }
+  if (path === '/api/purchases/approve') {
+    authorize(user, ['owner']);
+    const purchase = record(t, 'purchase', body.id);
+    if (purchase.status !== 'draft') fail('Only a draft can be approved.');
+    update(t, 'purchase', purchase.id, { ...purchase, status: 'approved', approver: user.id });
+    audit(user, 'Approved purchase', purchase.id); return { id: purchase.id };
+  }
+  if (path === '/api/purchases/receive') {
+    authorize(user, ['owner', 'manager']);
+    const purchase = record(t, 'purchase', body.id);
+    if (purchase.status !== 'approved') fail('The owner must approve this purchase first.');
+    move(t, purchase.product, purchase.quantity, purchase.id);
+    const total = purchase.quantity * purchase.cost;
+    post(t, purchase.id, [['inventory', total], ['cash', -total]]);
+    // Weighted cost preserves inventory valuation after a differently priced receipt.
+    const product = record(t, 'product', purchase.product);
+    const quantity = stock(t, product.id);
+    const oldQuantity = quantity - purchase.quantity;
+    const value = (product.value ?? oldQuantity*product.cost)+total;
+    update(t, 'product', product.id, { ...product, value, cost: Math.round(value / quantity) });
+    update(t, 'purchase', purchase.id, { ...purchase, status: 'received' });
+    audit(user, 'Received and paid purchase', purchase.id); return { id: purchase.id };
+  }
+  if (path === '/api/expenses') {
+    authorize(user, ['owner', 'manager']);
+    const amount = integer(body.amount, 'amount', 1);
+    const key = save(t, 'expense', { description: text(body.description, 'description'), amount });
+    post(t, key, [['expenses', amount], ['cash', -amount]]);
+    audit(user, 'Recorded expense', body.description); return { id: key };
+  }
+  if (path === '/api/tasks') {
+    authorize(user, ['owner', 'manager']);
+    const key = save(t, 'task', { title: text(body.title, 'task'), status: 'open', due: String(body.due || '').slice(0,10) });
+    audit(user, 'Created task', body.title); return { id: key };
+  }
+  if (path === '/api/tasks/complete') {
+    authorize(user, ['owner', 'manager']);
+    const task = record(t, 'task', body.id);
+    update(t, 'task', task.id, { ...task, status: 'done' }); audit(user, 'Completed task', task.title); return { id: task.id };
+  }
+  if (path === '/api/team') {
+    authorize(user, ['owner']);
+    if (!['manager', 'cashier'].includes(body.role)) fail('Choose manager or cashier.');
+    const key = id();
+    db.prepare('INSERT INTO users(id,tenant,email,name,password,role) VALUES(?,?,?,?,?,?)').run(key, t, email(body.email), text(body.name, 'name'), hash(body.password), body.role);
+    audit(user, 'Added team member', body.name); return { id: key };
+  }
+  if (path === '/api/team/disable') {
+    authorize(user,['owner']);
+    const member=db.prepare('SELECT id,role FROM users WHERE tenant=? AND id=?').get(t,text(body.id,'member'));
+    if (!member) fail('Team member was not found.',404);
+    if (member.role==='owner') fail('The workspace owner must remain active.');
+    db.prepare('UPDATE users SET disabled=1 WHERE tenant=? AND id=?').run(t,member.id);
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(member.id);
+    audit(user,'Disabled team member',member.id); return {id:member.id};
+  }
+  fail('This operation was not found.', 404);
+}
+function email(value) {
+  const result = text(value, 'email').toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result)) fail('Enter a valid email.');
+  return result;
+}
+async function bodyOf(req) {
+  const chunks=[];
+  let size = 0;
+  for await (const chunk of req) { size += chunk.length; if (size > 100000) fail('Request is too large.', 413); chunks.push(chunk); }
+  let body;
+  try { body=JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { fail('Invalid JSON request.'); }
+  if (!body || Array.isArray(body) || typeof body!=='object') fail('Expected a JSON object.');
+  return body;
+}
+export const server = http.createServer(async (req, res) => {
+  const send = (value, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  if (production) res.setHeader('Strict-Transport-Security','max-age=31536000');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
+    if (path==='/healthz' && req.method==='GET') {
+      db.prepare('SELECT 1').get(); send({status:'ok'}); return;
+    }
+    if (!path.startsWith('/api/')) {
+      if (req.method !== 'GET') fail('Method not allowed.', 405);
+      const assets = { '/': 'public/index.html', '/app.js': 'public/app.js', '/style.css': 'public/style.css', '/favicon.svg': 'brand/assets/favicon.svg', '/logo.svg': 'brand/assets/nexbizos-lockup.svg' };
+      if (!assets[path]) fail('Page was not found.', 404);
+      const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+      res.writeHead(200, { 'Content-Type': types[extname(assets[path])] }); res.end(readFileSync(resolve(root, assets[path]))); return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const allowedOrigin = configuredOrigin || `http://${req.headers.host}`;
+    if (req.headers.origin && req.headers.origin !== allowedOrigin) fail('Origin rejected.', 403);
+    if (req.method==='POST' && req.headers['sec-fetch-site']==='cross-site') fail('Cross-site request rejected.',403);
+    if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON content type required.', 415);
+    if (path === '/api/brand') { send(JSON.parse(readFileSync(resolve(root,'brand/brand.json')))); return; }
+    if (req.method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
+      const address = req.socket.remoteAddress;
+      const rate = attempts.get(address) || { count: 0, until: Date.now()+60000 };
+      if (rate.until < Date.now()) { rate.count=0; rate.until=Date.now()+60000; }
+      attempts.set(address, rate); if (++rate.count > 30) fail('Too many attempts. Try again in a minute.',429);
+      const body = await bodyOf(req);
+      if (path === '/api/register') {
+        if (process.env.NEXBIZOS_ALLOW_REGISTRATION==='0') fail('Workspace registration is closed. Contact the administrator.',403);
+        const user = transaction(() => {
+          const tenant = id(); const key = id();
+          const currency = body.currency || 'NGN';
+          if (!['NGN','USD','GBP','EUR','GHS','KES'].includes(currency)) fail('Choose a supported currency.');
+          db.prepare('INSERT INTO businesses VALUES(?,?,?)').run(tenant,text(body.business,'business name'),currency);
+          db.prepare('INSERT INTO users(id,tenant,email,name,password,role) VALUES(?,?,?,?,?,?)').run(key,tenant,email(body.email),text(body.name,'name'),hash(body.password),'owner');
+          return db.prepare('SELECT * FROM users WHERE id=?').get(key);
+        });
+        session(user,res); send({ ok:true }); return;
+      }
+      const user = db.prepare('SELECT * FROM users WHERE email=?').get(email(body.email));
+      if (!user || user.disabled || !validPassword(body.password,user.password)) fail('Email or password is incorrect.',401);
+      session(user,res); send({ ok:true }); return;
+    }
+    const token = /(?:^|;\s*)nexbizos_session=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
+    const user = db.prepare('SELECT u.* FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.disabled=0').get(token || '',Date.now());
+    if (!user) fail('Sign in to continue.',401);
+    if (path === '/api/state' && req.method === 'GET') { send(snapshot(user)); return; }
+    if (path === '/api/export' && req.method === 'GET') {
+      authorize(user,['owner']); send({ ...snapshot(user), ledger: db.prepare('SELECT * FROM ledger WHERE tenant=?').all(user.tenant), movements: db.prepare('SELECT * FROM movements WHERE tenant=?').all(user.tenant), exported:now() }); return;
+    }
+    if (path === '/api/logout' && req.method === 'POST') {
+      db.prepare('DELETE FROM sessions WHERE token=?').run(token); res.setHeader('Set-Cookie','nexbizos_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); send({ok:true}); return;
+    }
+    if (path==='/api/password' && req.method==='POST') {
+      const body=await bodyOf(req);
+      if (!validPassword(body.currentPassword,user.password)) fail('Your current password is incorrect.',403);
+      const password=hash(body.password);
+      transaction(()=>{
+        db.prepare('UPDATE users SET password=? WHERE id=? AND tenant=?').run(password,user.id,user.tenant);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
+        audit(user,'Changed password',user.id);
+        session(user,res);
+      });
+      send({ok:true}); return;
+    }
+    if (req.method !== 'POST') fail('Operation was not found.',404);
+    const body = await bodyOf(req);
+    const key = text(req.headers['idempotency-key'],'request key',100);
+    const result = transaction(() => {
+      const prior = db.prepare('SELECT * FROM requests WHERE tenant=? AND key=?').get(user.tenant,key);
+      if (prior) { if (prior.path !== path + JSON.stringify(body)) fail('Request key was reused with different data.',409); return JSON.parse(prior.result); }
+      const value = mutate(user,path,body);
+      db.prepare('INSERT INTO requests VALUES(?,?,?,?)').run(user.tenant,key,path+JSON.stringify(body),JSON.stringify(value));
+      return value;
+    });
+    send(result);
+  } catch (error) {
+    if (error.code?.startsWith('ERR_SQLITE_CONSTRAINT') || error.errcode===2067 || error.errcode===1555) send({ error:'That email or record already exists.' },409);
+    else send({ error:error.status ? error.message : 'The operation could not be completed.' },error.status || 500);
+    if (!error.status) console.error(error);
+  }
+});
+server.requestTimeout=15000;
+server.headersTimeout=10000;
+server.keepAliveTimeout=5000;
+const pruneAttempts=setInterval(()=>{for(const [address,rate] of attempts) if(rate.until<Date.now()) attempts.delete(address);},60000);
+pruneAttempts.unref();
+function shutdown() {
+  server.close(()=>{db.close();process.exit(0);});
+  server.closeIdleConnections();
+  setTimeout(()=>process.exit(1),10000).unref();
+}
+process.once('SIGTERM',shutdown);
+process.once('SIGINT',shutdown);
+server.listen(Number(process.env.PORT || 3100), process.env.HOST || '127.0.0.1', () => console.log(`NEXBIZOS is running at http://127.0.0.1:${server.address().port}`));
