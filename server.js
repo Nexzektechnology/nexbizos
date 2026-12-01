@@ -23,6 +23,7 @@ if (
   );
 }
 const secureCookie = production || process.env.NEXBIZOS_SECURE_COOKIE === "1";
+const brand = JSON.parse(readFileSync(resolve(root, "brand/brand.json")));
 const dataDir = process.env.NEXBIZOS_DATA_DIR || resolve(root, ".data");
 mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(resolve(dataDir, "nexbizos.sqlite"));
@@ -61,6 +62,27 @@ const integer = (value, label, min = 0, max = 1_000_000_000) => {
     fail(`Enter a valid ${label}.`);
   return value;
 };
+function productBarcode(value) {
+  if (value === undefined || value === "") return "";
+  const code = text(value, "barcode", 80);
+  if (/[\x00-\x1f\x7f]/.test(code))
+    fail("Barcode contains an unsupported character.");
+  return code;
+}
+function checkProductCodes(tenant, sku, barcode, except) {
+  const codes = [sku, barcode]
+    .filter(Boolean)
+    .map((code) => code.toLowerCase());
+  const duplicate = rows(tenant, "product").some(
+    (product) =>
+      product.id !== except &&
+      [product.sku, product.barcode]
+        .filter(Boolean)
+        .some((code) => codes.includes(code.toLowerCase())),
+  );
+  if (duplicate)
+    fail("This SKU or barcode already belongs to another product.");
+}
 function hash(password) {
   text(password, "password", 200);
   if (password.length < 12) fail("Use a password with at least 12 characters.");
@@ -284,18 +306,13 @@ function mutate(user, path, body) {
         409,
       );
     const sku = text(body.sku, "SKU", 60);
-    if (
-      rows(t, "product").some(
-        (other) =>
-          other.id !== product.id &&
-          other.sku.toLowerCase() === sku.toLowerCase(),
-      )
-    )
-      fail("This SKU already exists.");
+    const barcode = productBarcode(body.barcode ?? product.barcode);
+    checkProductCodes(t, sku, barcode, product.id);
     update(t, "product", product.id, {
       ...product,
       name: text(body.name, "product name"),
       sku,
+      barcode,
       price: integer(body.price, "price"),
       reorder: integer(body.reorder, "reorder level"),
       supplier: String(body.supplier || "").slice(0, 200),
@@ -348,15 +365,14 @@ function mutate(user, path, body) {
   if (path === "/api/products") {
     authorize(user, ["owner", "manager"]);
     const sku = text(body.sku, "SKU", 60);
-    if (
-      rows(t, "product").some((p) => p.sku.toLowerCase() === sku.toLowerCase())
-    )
-      fail("This SKU already exists.");
+    const barcode = productBarcode(body.barcode);
+    checkProductCodes(t, sku, barcode);
     const quantity = integer(body.quantity, "opening stock", 0, 1000000);
     const cost = integer(body.cost, "cost");
     const product = {
       name: text(body.name, "product name"),
       sku,
+      barcode,
       price: integer(body.price, "price"),
       cost,
       value: quantity * cost,
@@ -421,6 +437,7 @@ function mutate(user, path, body) {
       return {
         product: p.id,
         name: p.name,
+        sku: p.sku,
         quantity,
         price: p.price,
         cost: p.cost,
@@ -434,6 +451,14 @@ function mutate(user, path, body) {
     if (!Number.isSafeInteger(total))
       fail("This sale exceeds the supported monetary precision.");
     const paid = integer(body.paid, "payment amount", 0, total);
+    const tendered = integer(
+      body.tendered ?? paid,
+      "amount tendered",
+      paid,
+      Number.MAX_SAFE_INTEGER,
+    );
+    if (paid < total && tendered !== paid)
+      fail("Change is available only when the full sale is paid.");
     const customer = body.customer
       ? record(t, "customer", body.customer).id
       : null;
@@ -443,6 +468,8 @@ function mutate(user, path, body) {
       items,
       total,
       paid,
+      tendered,
+      change: tendered - paid,
       customer,
       status: "completed",
     });
@@ -719,8 +746,8 @@ async function bodyOf(req) {
   return body;
 }
 export const server = http.createServer(async (req, res) => {
-  const send = (value, status = 200) => {
-    res.writeHead(status, { "Content-Type": "application/json" });
+  const send = (value, status = 200, type = "application/json") => {
+    res.writeHead(status, { "Content-Type": type });
     res.end(JSON.stringify(value));
   };
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -741,12 +768,63 @@ export const server = http.createServer(async (req, res) => {
     }
     if (!path.startsWith("/api/")) {
       if (req.method !== "GET") fail("Method not allowed.", 405);
+      res.setHeader("Cache-Control", "no-cache");
+      if (path === "/manifest.webmanifest") {
+        send(
+          {
+            id: "/",
+            name: brand.name,
+            short_name: brand.name,
+            description: brand.primaryTagline,
+            start_url: "/?mode=pos",
+            scope: "/",
+            display: "standalone",
+            background_color: brand.colours.cloudWhite,
+            theme_color: brand.colours.midnightNavy,
+            lang: "en",
+            icons: [
+              {
+                src: "/icons/app-icon-192.png",
+                sizes: "192x192",
+                type: "image/png",
+                purpose: "any",
+              },
+              {
+                src: "/icons/app-icon-512.png",
+                sizes: "512x512",
+                type: "image/png",
+                purpose: "any",
+              },
+              {
+                src: "/icons/app-icon-maskable-512.png",
+                sizes: "512x512",
+                type: "image/png",
+                purpose: "maskable",
+              },
+            ],
+            shortcuts: [
+              { name: "Point of sale", url: "/?mode=pos" },
+              { name: "Business overview", url: "/" },
+            ],
+          },
+          200,
+          "application/manifest+json",
+        );
+        return;
+      }
       const assets = {
         "/": "public/index.html",
         "/app.js": "public/app.js",
         "/style.css": "public/style.css",
         "/favicon.svg": "brand/assets/favicon.svg",
         "/logo.svg": "brand/assets/nexbizos-lockup.svg",
+        "/sw.js": "public/sw.js",
+        "/receipt.js": "public/receipt.js",
+        "/icons/app-icon-192.png": "brand/assets/app-icon-192.png",
+        "/icons/app-icon-512.png": "brand/assets/app-icon-512.png",
+        "/icons/app-icon-maskable-512.png":
+          "brand/assets/app-icon-maskable-512.png",
+        "/icons/apple-touch-icon.png": "brand/assets/apple-touch-icon.png",
       };
       if (!assets[path]) fail("Page was not found.", 404);
       const types = {
@@ -754,6 +832,7 @@ export const server = http.createServer(async (req, res) => {
         ".js": "text/javascript",
         ".css": "text/css",
         ".svg": "image/svg+xml",
+        ".png": "image/png",
       };
       res.writeHead(200, { "Content-Type": types[extname(assets[path])] });
       res.end(readFileSync(resolve(root, assets[path])));

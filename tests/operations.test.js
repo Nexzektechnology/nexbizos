@@ -274,6 +274,67 @@ test("partial returns, stock counts, archived products and restricted cashier re
       ).status,
       403,
     );
+    const scannedProduct = okay(
+      await call("/api/products", {
+        name: "Scanned item",
+        sku: "SCAN-NEW",
+        barcode: "0012345678905",
+        price: 1000,
+        cost: 400,
+        quantity: 3,
+        reorder: 1,
+      }),
+    );
+    assert.equal(
+      (
+        await call("/api/products", {
+          name: "Duplicate code",
+          sku: "0012345678905",
+          price: 1000,
+          cost: 0,
+          quantity: 0,
+          reorder: 0,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await call("/api/products", {
+          name: "Duplicate barcode",
+          sku: "OTHER",
+          barcode: "scan-new",
+          price: 1000,
+          cost: 0,
+          quantity: 0,
+          reorder: 0,
+        })
+      ).status,
+      400,
+    );
+    const scanSale = okay(
+      await call("/api/sales", {
+        items: [{ product: scannedProduct.id, quantity: 1 }],
+        paid: 1000,
+        tendered: 1500,
+      }),
+    );
+    const afterScan = await snapshot();
+    const storedSale = afterScan.sales.find((sale) => sale.id === scanSale.id);
+    assert.equal(storedSale.change, 500);
+    assert.equal(storedSale.tendered, 1500);
+    assert.equal(storedSale.items[0].sku, "SCAN-NEW");
+    assert.equal(
+      (
+        await call("/api/sales", {
+          items: [{ product: scannedProduct.id, quantity: 1 }],
+          customer: customer.id,
+          paid: 500,
+          tendered: 1500,
+        })
+      ).status,
+      400,
+    );
   } finally {
     const stopped = new Promise((resolve) => child.once("exit", resolve));
     child.kill();

@@ -1,9 +1,81 @@
+import {
+  receiptDefaults,
+  receiptPresets,
+  normalizeReceiptConfig,
+  receiptPrintStyles,
+  renderReceipt,
+} from "./receipt.js";
 const app = document.querySelector("#app");
 const modal = document.querySelector("#modal");
 let state;
-let page = "overview";
+let page =
+  new URLSearchParams(location.search).get("mode") === "pos"
+    ? "commerce"
+    : "overview";
 let cart = [];
 let brand;
+let checkout = { customer: "", received: null };
+let basketOwner = "";
+let installPrompt;
+let serverAvailable = true;
+let terminalMode = new URLSearchParams(location.search).get("mode") === "pos";
+let receiptConfig = { ...receiptDefaults };
+try {
+  terminalMode ||= localStorage.getItem("nexbizos-terminal") === "1";
+} catch {
+  /* Device storage can be unavailable in restricted browser modes. */
+}
+function saveBasket() {
+  if (!state) return;
+  try {
+    sessionStorage.setItem(
+      `nexbizos-basket:${basketOwner}`,
+      JSON.stringify({ cart, checkout }),
+    );
+  } catch {}
+}
+function clearBasket() {
+  cart = [];
+  checkout = { customer: "", received: null };
+  try {
+    sessionStorage.removeItem(`nexbizos-basket:${basketOwner}`);
+  } catch {}
+}
+function connectionStatus() {
+  const banner = document.querySelector("#connection-status");
+  if (banner) {
+    banner.hidden = serverAvailable;
+    banner.textContent =
+      "Connection lost. Keep this window open. Your basket is saved for this session. Reconnect before completing a sale.";
+  }
+  const submit = document.querySelector("#checkout [type=submit]");
+  if (submit) submit.disabled = !serverAvailable || !cart.length;
+}
+async function checkConnection() {
+  try {
+    serverAvailable = (
+      await fetch("/healthz", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      })
+    ).ok;
+  } catch {
+    serverAvailable = false;
+  }
+  connectionStatus();
+  return serverAvailable;
+}
+function addToBasket(product) {
+  const item = cart.find((item) => item.product === product.id);
+  if ((item?.quantity || 0) >= product.stock) {
+    notice("All available units are already in your basket.");
+    return;
+  }
+  if (item) item.quantity++;
+  else cart.push({ product: product.id, quantity: 1 });
+  saveBasket();
+  render();
+}
 const escape = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -52,6 +124,8 @@ function notice(message) {
   notice.timer = setTimeout(() => (target.style.display = "none"), 5000);
 }
 async function api(path, data) {
+  if (data !== undefined && !serverAvailable && !(await checkConnection()))
+    throw new Error("Reconnect to NEXBIZOS before saving this action.");
   const options =
     data === undefined
       ? {}
@@ -67,15 +141,19 @@ async function api(path, data) {
   try {
     response = await fetch(path, options);
   } catch {
+    serverAvailable = false;
+    connectionStatus();
     throw new Error(
       "Cannot reach NEXBIZOS. Check your connection and try again. For the local installation, open Start NEXBIZOS in the project folder.",
     );
   }
   const result = await response.json();
+  serverAvailable = true;
+  connectionStatus();
   if (response.status === 401 && state) {
     modal.close();
     state = null;
-    cart = [];
+    clearBasket();
     page = "overview";
     auth();
     notice("Your session has ended. Sign in to continue.");
@@ -88,6 +166,53 @@ async function api(path, data) {
 }
 async function refresh() {
   state = await api("/api/state");
+  const identity = `${state.business.id}:${state.user.id}`;
+  if (basketOwner !== identity) {
+    basketOwner = identity;
+    try {
+      receiptConfig = normalizeReceiptConfig(
+        JSON.parse(
+          localStorage.getItem(`nexbizos-receipt:${state.business.id}`),
+        ) || {},
+      );
+    } catch {
+      receiptConfig = { ...receiptDefaults };
+    }
+    cart = [];
+    checkout = { customer: "", received: null };
+    try {
+      const draft = JSON.parse(
+        sessionStorage.getItem(`nexbizos-basket:${identity}`),
+      );
+      if (Array.isArray(draft?.cart))
+        cart = draft.cart.filter(
+          (item) =>
+            state.products.some(
+              (product) => product.id === item.product && !product.archived,
+            ) &&
+            Number.isInteger(item.quantity) &&
+            item.quantity > 0,
+        );
+      if (draft?.checkout && typeof draft.checkout === "object")
+        checkout = {
+          customer: String(draft.checkout.customer || ""),
+          received:
+            typeof draft.checkout.received === "string"
+              ? draft.checkout.received
+              : null,
+        };
+    } catch {}
+  }
+  cart = cart.filter((item) =>
+    state.products.some(
+      (product) => product.id === item.product && !product.archived,
+    ),
+  );
+  if (
+    checkout.customer &&
+    !state.customers.some((customer) => customer.id === checkout.customer)
+  )
+    checkout.customer = "";
   render();
 }
 function brandMark() {
@@ -139,7 +264,8 @@ function render() {
   const visible = navigation.filter(
     ([key]) => !(["team", "audit", "purchases"].includes(key) && !canManage()),
   );
-  app.innerHTML = `<div class="layout"><aside class="sidebar">${brandMark()}<div class="nav-label">WORKSPACE</div><nav>${visible.map(([key, icon, label]) => `<button class="nav-button ${key === page ? "active" : ""}" data-page="${key}"><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join("")}</nav><div class="sidebar-bottom">${escape(brand.endorsement)}<br><span class="muted">Local business workspace</span></div></aside><div><header class="topbar"><button class="mobile-menu" data-action="menu" aria-label="Toggle navigation">☰</button><div class="business-title">${escape(state.business.name)}</div><div class="account"><span class="avatar">${escape(state.user.name.slice(0, 1).toUpperCase())}</span><div>${escape(state.user.name)}<br><small>${escape(state.user.role)}</small></div>${button("Sign out", "logout", "quiet")}</div></header><main class="content" id="main">${views[page]()}</main></div></div>`;
+  app.innerHTML = `<div class="layout ${terminalMode ? "terminal-mode" : ""}"><aside class="sidebar">${brandMark()}<div class="nav-label">WORKSPACE</div><nav>${visible.map(([key, icon, label]) => `<button class="nav-button ${key === page ? "active" : ""}" data-page="${key}"><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join("")}</nav><div class="sidebar-bottom">${escape(brand.endorsement)}<br><span class="muted">Business workspace</span></div></aside><div><header class="topbar"><button class="mobile-menu" data-action="menu" aria-label="Toggle navigation">☰</button><div class="business-title">${escape(state.business.name)}</div><div class="account"><span class="avatar">${escape(state.user.name.slice(0, 1).toUpperCase())}</span><div>${escape(state.user.name)}<br><small>${escape(state.user.role)}</small></div>${button(terminalMode ? "Workspace" : "Terminal mode", "terminal", "secondary")}${button("Sign out", "logout", "quiet")}</div></header><div id="connection-status" class="connection-banner" role="status" hidden></div><main class="content" id="main">${views[page]()}</main></div></div>`;
+  connectionStatus();
 }
 function heading(title, subtitle, action = "") {
   return `<div class="page-heading"><div><h1>${title}</h1><p>${subtitle}</p></div>${action}</div>`;
@@ -287,9 +413,9 @@ const views = {
     return (
       heading(
         "Point of sale",
-        "Choose products, review the basket and complete your sale.",
+        "Scan a barcode, choose products and complete your sale.",
       ) +
-      `<div class="pos"><section><div class="toolbar"><input class="search" data-search placeholder="Find a product" aria-label="Find a product"></div><div class="products">${
+      `<div class="pos"><section><form id="scan-form" class="scanner-bar"><label class="sr-only" for="barcode-input">Scan barcode or enter SKU</label><input id="barcode-input" name="code" placeholder="Scan barcode or enter SKU" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" required><button class="button" type="submit">Add item</button></form><div class="toolbar"><input class="search" data-search placeholder="Find a product" aria-label="Find a product"></div><div class="products">${
         state.products
           .filter((p) => !p.archived)
           .map(
@@ -297,14 +423,14 @@ const views = {
               `<button class="product-button" data-product="${p.id}" ${p.stock === 0 ? "disabled" : ""}><span class="product-icon">${escape(p.name.slice(0, 2).toUpperCase())}</span><strong>${escape(p.name)}</strong>${money(p.price)}<br><small>${p.stock} available · ${escape(p.sku)}</small></button>`,
           )
           .join("") || '<div class="empty">Add products to start selling.</div>'
-      }</div></section><section class="card"><div class="card-head"><h2>Current sale</h2><span class="pill">${cart.length} items</span></div>${
+      }</div></section><section class="card checkout-card"><div class="card-head"><h2>Current sale</h2><span class="pill">${cart.length} items</span></div>${
         cart
           .map((item) => {
             const p = state.products.find((p) => p.id === item.product);
             return `<div class="cart-line"><div><strong>${escape(p.name)}</strong><br><small>${money(p.price)}</small></div><input aria-label="Quantity for ${escape(p.name)}" type="number" min="1" max="${p.stock}" value="${item.quantity}" data-quantity="${p.id}"><button class="button quiet" aria-label="Remove ${escape(p.name)}" data-action="remove:${p.id}">×</button></div>`;
           })
           .join("") || '<p class="muted">Your basket is empty.</p>'
-      }<div class="cart-total"><span>Total</span>${money(total)}</div><form id="checkout">${select("Customer", "customer", option("", "Walk-in customer") + state.customers.map((c) => option(c.id, c.name)).join(""))}${field("Amount received", "paid", "number", total / 100, 'required min="0" step="0.01" max="' + total / 100 + '"')}<small>Choose a customer to leave an outstanding balance.</small><p class="form-error" role="alert"></p><button class="button full" type="submit" ${cart.length ? "" : "disabled"}>Complete sale</button></form></section></div>`
+      }<div class="cart-total"><span>Total</span>${money(total)}</div><form id="checkout">${select("Customer", "customer", option("", "Walk-in customer") + state.customers.map((c) => `<option value="${c.id}" ${checkout.customer === c.id ? "selected" : ""}>${escape(c.name)}</option>`).join(""))}${field("Cash received", "paid", "number", checkout.received ?? total / 100, 'required min="0" step="0.01" inputmode="decimal"')}<div id="change-preview" class="change-preview" aria-live="polite">Change ${money(Math.max(0, Math.round(Number(checkout.received ?? total / 100) * 100) - total))}</div><small>Record cash received. Choose a customer for any unpaid balance.</small><p class="form-error" role="alert"></p><button class="button full" type="submit" ${cart.length ? "" : "disabled"}>Complete sale</button></form></section></div>`
     );
   },
   finance() {
@@ -411,7 +537,8 @@ const views = {
   settings() {
     return (
       heading("Settings", "Manage your account and workspace information.") +
-      `<section class="card"><h2>Your account</h2><p>${escape(state.user.name)}<br>${escape(state.user.email)}</p>${button("Change password", "password", "secondary")}<p class="footer-note">Changing your password signs out your other sessions.</p></section>`
+      `<section class="card"><h2>Your account</h2><p>${escape(state.user.name)}<br>${escape(state.user.email)}</p>${button("Change password", "password", "secondary")}<p class="footer-note">Changing your password signs out your other sessions.</p></section>` +
+      deviceSettings()
     );
   },
   audit() {
@@ -433,6 +560,7 @@ const views = {
   },
 };
 function openForm(title, fields, submit, handler, description = "") {
+  delete modal.dataset.receipt;
   document.querySelector("#modal-content").innerHTML =
     `<div class="dialog-head"><h2>${title}</h2><button class="button quiet" data-action="close" aria-label="Close dialog">×</button></div>${description ? `<p class="muted">${escape(description)}</p>` : ""}<form id="record-form">${fields}<p class="form-error" role="alert"></p><div class="form-actions">${button("Cancel", "close", "secondary")}<button type="submit" class="button">${submit}</button></div></form>`;
   modal.showModal();
@@ -482,6 +610,7 @@ function purchaseForm(product) {
   );
 }
 function receipt(key) {
+  modal.dataset.receipt = "true";
   const sale = state.sales.find((s) => s.id === key);
   const returned =
     sale.returnedTotal ?? (sale.status === "returned" ? sale.total : 0);
@@ -494,8 +623,9 @@ function receipt(key) {
           .reduce((sum, payment) => sum + payment.amount, 0)
       : 0);
   const history = state.returns.filter((entry) => entry.sale === sale.id);
+  applyReceiptStyles();
   document.querySelector("#modal-content").innerHTML =
-    `<div class="dialog-head"><h2>Sale receipt</h2><button class="button quiet" data-action="close" aria-label="Close receipt">×</button></div><div class="receipt"><h3>${escape(state.business.name)}</h3><p>${short(sale.id)} · ${date(sale.created)}<br>${escape(customerName(sale.customer))} · ${escape(sale.status.replaceAll("_", " "))}</p>${sale.items.map((item) => `<div class="receipt-item"><span>${escape(item.name)} × ${item.quantity}${item.returned ? `<br><small>${item.returned} returned</small>` : ""}</span><strong>${money(item.price * item.quantity)}</strong></div>`).join("")}<div class="metric-list section-space"><div><span>Original total</span><strong>${money(sale.total)}</strong></div><div><span>Returned value</span><strong>${money(returned)}</strong></div><div><span>Cash refunded</span><strong>${money(refunded)}</strong></div></div><div class="cart-total"><span>Net total</span>${money(netSale(sale))}</div><p>Paid towards retained items ${money(netSale(sale) - outstanding(sale))}<br>Outstanding ${money(outstanding(sale))}</p>${history.map((entry) => `<p class="return-history"><strong>Return ${short(entry.id)}</strong> · ${date(entry.created)}<br>${escape(entry.reason)}<br>Refund ${money(entry.refund)} · Credit reduced ${money(entry.credit)}</p>`).join("")}</div><div class="form-actions">${sale.status !== "returned" && canManage() ? button("Return items", `return:${sale.id}`, "danger") : ""}${button("Print receipt", "print", "secondary")}</div>`;
+    `<div class="dialog-head"><h2>Sale receipt</h2><button class="button quiet" data-action="close" aria-label="Close receipt">×</button></div>${renderReceipt({ sale, business: state.business, customer: customerName(sale.customer), outstanding: outstanding(sale), refunded, returns: history, config: receiptConfig })}<div class="form-actions">${sale.status !== "returned" && canManage() ? button("Return items", `return:${sale.id}`, "danger") : ""}${button("Print receipt", "print", "secondary")}</div>`;
   modal.showModal();
 }
 function returnForm(key) {
@@ -558,6 +688,13 @@ function editProduct(key) {
   const inputs =
     field("Product name", "name", "text", product.name, "required") +
     field("SKU", "sku", "text", product.sku, 'required maxlength="60"') +
+    field(
+      "Barcode (optional)",
+      "barcode",
+      "text",
+      product.barcode || "",
+      'maxlength="80"',
+    ) +
     `<div class="row">${field("Selling price", "price", "number", product.price / 100, 'required min="0" step="0.01"')}${field("Reorder level", "reorder", "number", product.reorder, 'required min="0" step="1"')}</div>` +
     field("Supplier (optional)", "supplier", "text", product.supplier) +
     select(
@@ -608,6 +745,53 @@ async function confirmed(title, description, path, body) {
 }
 async function action(value) {
   const [name, key] = value.split(":");
+  if (name === "terminal") {
+    terminalMode = !terminalMode;
+    try {
+      localStorage.setItem("nexbizos-terminal", terminalMode ? "1" : "0");
+    } catch {}
+    if (terminalMode) page = "commerce";
+    render();
+    return;
+  }
+  if (name === "receipt-preview") {
+    const form = document.querySelector("#device-form");
+    const values = Object.fromEntries(new FormData(form));
+    for (const key of ["showLogo", "showCustomer", "showSku", "showReturns"])
+      values[key] = form.elements[key].checked;
+    const config = normalizeReceiptConfig(values);
+    applyReceiptStyles(config);
+    modal.dataset.receipt = "true";
+    const sample = {
+      id: "SAMPLE01",
+      created: new Date().toISOString(),
+      status: "completed",
+      total: 250000,
+      paid: 250000,
+      tendered: 300000,
+      change: 50000,
+      items: [
+        { name: "Sample item", sku: "SAMPLE-001", quantity: 2, price: 125000 },
+      ],
+    };
+    document.querySelector("#modal-content").innerHTML =
+      `<div class="dialog-head"><h2>Receipt preview</h2><button class="button quiet" data-action="close" aria-label="Close preview">×</button></div>${renderReceipt({ sale: sample, business: state.business, customer: "Sample customer", outstanding: 0, refunded: 0, config, preview: true })}`;
+    modal.showModal();
+    return;
+  }
+  if (name === "install") {
+    if (!installPrompt) {
+      notice(
+        "Use your browser menu to install NEXBIZOS or add it to your home screen.",
+      );
+      return;
+    }
+    const prompt = installPrompt;
+    installPrompt = null;
+    await prompt.prompt();
+    if (state) render();
+    return;
+  }
   if (name === "register" || name === "login") {
     auth(name === "register");
     return;
@@ -622,8 +806,9 @@ async function action(value) {
   }
   if (name === "logout") {
     await api("/api/logout", {});
+    clearBasket();
     state = null;
-    cart = [];
+    basketOwner = "";
     page = "overview";
     auth();
     return;
@@ -640,6 +825,7 @@ async function action(value) {
   }
   if (name === "remove") {
     cart = cart.filter((i) => i.product !== key);
+    saveBasket();
     render();
     return;
   }
@@ -648,6 +834,7 @@ async function action(value) {
     return;
   }
   if (name === "print") {
+    applyReceiptStyles();
     window.print();
     return;
   }
@@ -750,6 +937,7 @@ async function action(value) {
       "Add product",
       field("Product name", "name", "text", "", "required") +
         field("SKU", "sku", "text", "", 'required maxlength="60"') +
+        field("Barcode (optional)", "barcode", "text", "", 'maxlength="80"') +
         `<div class="row">${field("Selling price", "price", "number", 0, 'required min="0" step="0.01"')}${field("Unit cost", "cost", "number", 0, 'required min="0" step="0.01"')}</div><div class="row">${field("Opening stock", "quantity", "number", 0, 'required min="0" step="1"')}${field("Reorder level", "reorder", "number", 5, 'required min="0" step="1"')}</div>` +
         field("Supplier (optional)", "supplier"),
       "Create product",
@@ -849,15 +1037,7 @@ document.addEventListener("click", async (event) => {
   }
   const product = event.target.closest("[data-product]");
   if (product) {
-    const p = state.products.find((p) => p.id === product.dataset.product);
-    const item = cart.find((i) => i.product === p.id);
-    if ((item?.quantity || 0) >= p.stock) {
-      notice("All available units are already in your basket.");
-      return;
-    }
-    if (item) item.quantity++;
-    else cart.push({ product: p.id, quantity: 1 });
-    render();
+    addToBasket(state.products.find((p) => p.id === product.dataset.product));
     return;
   }
   const target = event.target.closest("[data-action]");
@@ -871,6 +1051,22 @@ document.addEventListener("click", async (event) => {
   }
 });
 document.addEventListener("input", (event) => {
+  if (event.target.closest("#checkout")) {
+    checkout.customer = document.querySelector(
+      "#checkout [name=customer]",
+    ).value;
+    checkout.received = document.querySelector("#checkout [name=paid]").value;
+    saveBasket();
+    const total = cart.reduce(
+      (sum, item) =>
+        sum +
+        state.products.find((product) => product.id === item.product).price *
+          item.quantity,
+      0,
+    );
+    document.querySelector("#change-preview").textContent =
+      `Change ${money(Math.max(0, Math.round(Number(checkout.received) * 100) - total))}`;
+  }
   if (event.target.matches("[data-search]")) {
     const term = event.target.value.toLowerCase();
     document
@@ -881,6 +1077,10 @@ document.addEventListener("input", (event) => {
   }
 });
 document.addEventListener("change", (event) => {
+  if (event.target.matches("#checkout [name=customer]")) {
+    checkout.customer = event.target.value;
+    saveBasket();
+  }
   if (event.target.dataset.quantity) {
     const item = cart.find((i) => i.product === event.target.dataset.quantity);
     const p = state.products.find((p) => p.id === item.product);
@@ -888,10 +1088,49 @@ document.addEventListener("change", (event) => {
       p.stock,
       Math.max(1, Math.trunc(Number(event.target.value) || 1)),
     );
+    saveBasket();
     render();
   }
 });
 document.addEventListener("submit", async (event) => {
+  if (event.target.id === "scan-form") {
+    event.preventDefault();
+    const code = new FormData(event.target).get("code").trim().toLowerCase();
+    const matches = state.products.filter(
+      (product) =>
+        !product.archived &&
+        [product.sku, product.barcode]
+          .filter(Boolean)
+          .some((value) => value.toLowerCase() === code),
+    );
+    if (matches.length !== 1) {
+      notice(
+        matches.length
+          ? "This code matches more than one product. Review the catalog."
+          : "No active product matches that barcode or SKU.",
+      );
+      return;
+    }
+    addToBasket(matches[0]);
+    document.querySelector("#barcode-input")?.focus();
+    return;
+  }
+  if (event.target.id === "device-form") {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.target));
+    for (const name of ["showLogo", "showCustomer", "showSku", "showReturns"])
+      values[name] = event.target.elements[name].checked;
+    receiptConfig = normalizeReceiptConfig(values);
+    try {
+      localStorage.setItem(
+        `nexbizos-receipt:${state.business.id}`,
+        JSON.stringify(receiptConfig),
+      );
+    } catch {}
+    applyReceiptStyles();
+    notice("Receipt configuration saved for this business on this device.");
+    return;
+  }
   if (event.target.id !== "checkout") return;
   event.preventDefault();
   const form = event.target;
@@ -902,9 +1141,20 @@ document.addEventListener("submit", async (event) => {
     const result = await api("/api/sales", {
       items: cart,
       ...body,
-      paid: Math.round(Number(body.paid) * 100),
+      paid: Math.min(
+        cart.reduce(
+          (sum, item) =>
+            sum +
+            state.products.find((product) => product.id === item.product)
+              .price *
+              item.quantity,
+          0,
+        ),
+        Math.round(Number(body.paid) * 100),
+      ),
+      tendered: Math.round(Number(body.paid) * 100),
     });
-    cart = [];
+    clearBasket();
     await refresh();
     receipt(result.id);
     notice("Sale completed. Stock and finance updated.");
@@ -913,6 +1163,41 @@ document.addEventListener("submit", async (event) => {
     submit.disabled = false;
   }
 });
+function deviceSettings() {
+  const config = receiptConfig;
+  const formats = Object.entries(receiptPresets)
+    .map(
+      ([key, preset]) =>
+        `<option value="${key}" ${config.format === key ? "selected" : ""}>${escape(preset.name)}</option>`,
+    )
+    .join("");
+  const check = (key, label) =>
+    `<label class="check-field"><input type="checkbox" name="${key}" ${config[key] ? "checked" : ""}>${label}</label>`;
+  return `<section class="card section-space"><h2>POS device setup</h2><p>Use a USB or Bluetooth scanner in keyboard mode with an Enter suffix. Scan into the barcode field in Point of sale.</p>${button(terminalMode ? "Use full workspace" : "Use terminal mode", "terminal", "secondary")}</section><section class="card section-space"><h2>Receipt configuration</h2><p>These settings apply to this business on this device.</p><form id="device-form">${select("Paper format", "format", formats)}${select("Sheet orientation", "orientation", `<option value="portrait" ${config.orientation === "portrait" ? "selected" : ""}>Portrait</option><option value="landscape" ${config.orientation === "landscape" ? "selected" : ""}>Landscape</option>`)}<div class="row">${field("Custom width (mm)", "width", "number", config.width, 'min="40" max="300" step="0.1"')}${field("Custom height (mm, 0 for roll)", "height", "number", config.height, 'min="0" max="1200" step="0.1"')}</div><div class="row">${field("Margins (mm)", "margin", "number", config.margin, 'min="0" max="30" step="0.1"')}${field("Text size (pt)", "fontSize", "number", config.fontSize, 'min="8" max="20" step="0.5"')}</div>${field("Receipt business name (optional)", "heading", "text", config.heading, 'maxlength="500"')}${field("Business address (optional)", "address", "text", config.address, 'maxlength="500"')}${field("Contact details (optional)", "contact", "text", config.contact, 'maxlength="500"')}${field("Tax registration label (optional)", "taxId", "text", config.taxId, 'maxlength="500"')}${field("Footer message", "footer", "text", config.footer, 'maxlength="500"')}<div class="receipt-options">${check("showLogo", "Show NEXBIZOS logo")}${check("showCustomer", "Show customer")}${check("showSku", "Show SKU")}${check("showReturns", "Show return history")}</div><div class="form-actions">${button("Preview receipt", "receipt-preview", "secondary")}<button type="submit" class="button">Save receipt configuration</button></div></form><p class="footer-note">Custom dimensions apply to Custom paper. Select the matching paper in your printer driver and turn off browser headers and footers. Printer drivers control available paper sizes and finishing.</p></section><section class="card section-space"><h2>Install on Android or Windows</h2><p>In Chrome on Android or Edge on Windows, choose Install app from the browser menu. On iPhone or iPad, use Share, then Add to Home Screen.</p>${button("Install app", "install", "secondary")}<p class="footer-note">Use the hosted HTTPS address on other devices. Sales require a connection to your business server.</p></section>`;
+}
+function applyReceiptStyles(config = receiptConfig) {
+  let style = document.querySelector("#receipt-print-style");
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "receipt-print-style";
+    document.head.append(style);
+  }
+  style.textContent = receiptPrintStyles(config);
+}
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  notice("NEXBIZOS installed.");
+});
+window.addEventListener("online", checkConnection);
+window.addEventListener("offline", checkConnection);
+setInterval(checkConnection, 30000);
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
 try {
   brand = await api("/api/brand");
   await refresh();

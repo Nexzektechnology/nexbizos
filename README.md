@@ -27,6 +27,10 @@ Run `npm run check` for JavaScript syntax validation and `npm test` for the inte
 
 Browser QA created a separate **QA sample business** with one sample product and sale. Create your own workspace for your business records.
 
+## Android and Windows POS apps
+
+NEXBIZOS includes an Android client and a Windows application launcher with a bundled local server. It also supports browser installation on compatible devices. Checkout supports keyboard-mode barcode scanners, touch controls, cash change and browser-session basket recovery. Receipt configuration includes thermal, A4, A5, Letter and custom paper sizes, margins, typography and business details. See [POS app setup](docs/pos-apps.md) for installation, server connections, printing and build instructions.
+
 ## Docker production preparation
 
 The repository includes a non-root Docker image, persistent database and backup volumes, an HTTPS proxy, health checks and GitHub verification. Follow the [deployment guide](docs/deployment.md) to configure your own host and domain. The source repository excludes local accounts, sessions and business data. Hosted operation requires a separate deployment.

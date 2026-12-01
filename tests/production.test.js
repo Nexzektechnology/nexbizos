@@ -21,6 +21,15 @@ test('production origin, secure sessions, invalid bodies and registration contro
   try {
     let base=await start();
     const health=await fetch(base+'/healthz');assert.equal(health.status,200);assert.deepEqual(await health.json(),{status:'ok'});
+    const manifestResponse=await fetch(base+'/manifest.webmanifest');
+    assert.match(manifestResponse.headers.get('content-type'),/manifest\+json/);
+    const manifest=await manifestResponse.json();
+    assert.equal(manifest.display,'standalone');assert.equal(manifest.start_url,'/?mode=pos');
+    for(const icon of manifest.icons) {
+      const image=await fetch(base+icon.src);assert.equal(image.status,200);assert.equal(image.headers.get('content-type'),'image/png');
+    }
+    const worker=await fetch(base+'/sw.js');assert.equal(worker.status,200);assert.equal(worker.headers.get('cache-control'),'no-cache');
+    assert.equal((await fetch(base+'/receipt.js')).status,200);
     const registration={business:'Production test',name:'Owner',email:'production@example.test',password:'Production test phrase'};
     const send=(body,origin='https://example.test')=>fetch(base+'/api/register',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify(body)});
     assert.equal((await send(registration,'https://malicious.test')).status,403);

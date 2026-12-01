@@ -20,6 +20,11 @@
 | Product domain, support and trademark clearance | Pending verification or commissioning |
 | Production preparation | Docker image, persistent Compose volumes, Caddy HTTPS, health endpoint, production origin enforcement and GitHub CI |
 | Database backups | Consistent live backup command with integrity verification |
+| POS apps | Compiled Android development APK and unsigned Windows x64 package, plus browser installation support |
+| Checkout devices | Keyboard-mode barcode/SKU input, touch-friendly terminal mode, cash change and session basket recovery |
+| Receipt configuration | Thermal 58/76/80 mm, A4, A5, Letter and custom dimensions, margins, text size, business details and optional sections |
+
+Android packaging and signatures are verified. Physical Android devices and printer hardware still require compatibility testing. The Android client requires the deployed HTTPS business server. Windows code signing, production Android signing and app-store publication remain release tasks.
 
 ## First milestone
 
