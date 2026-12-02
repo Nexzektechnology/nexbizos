@@ -818,13 +818,13 @@ export const server = http.createServer(async (req, res) => {
         return;
       }
       const assets = {
-        "/": "public/index.html",
-        "/app.js": "public/app.js",
-        "/style.css": "public/style.css",
+        "/": "web/index.html",
+        "/app.js": "web/app.js",
+        "/style.css": "web/style.css",
         "/favicon.svg": "brand/assets/favicon.svg",
         "/logo.svg": "brand/assets/nexbizos-lockup.svg",
-        "/sw.js": "public/sw.js",
-        "/receipt.js": "public/receipt.js",
+        "/sw.js": "web/sw.js",
+        "/receipt.js": "web/receipt.js",
         "/icons/app-icon-192.png": "brand/assets/app-icon-192.png",
         "/icons/app-icon-512.png": "brand/assets/app-icon-512.png",
         "/icons/app-icon-maskable-512.png":

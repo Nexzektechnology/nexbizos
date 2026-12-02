@@ -2,8 +2,8 @@
 !Dockerfile
 !package.json
 !server.js
-!public/
-!public/**
+!web/
+!web/**
 !brand/
 !brand/**
 !scripts/

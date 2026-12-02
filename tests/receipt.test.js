@@ -5,7 +5,7 @@ import {
   receiptPresets,
   receiptPrintStyles,
   renderReceipt,
-} from "../public/receipt.js";
+} from "../web/receipt.js";
 
 test("receipt formats, custom dimensions and bounded print styles", () => {
   assert.equal(normalizeReceiptConfig({format:'a4',orientation:'landscape'}).width,297);

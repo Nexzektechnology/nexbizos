@@ -1,4 +1,4 @@
-const CACHE = "nexbizos-shell-v1";
+const CACHE = "nexbizos-shell-v2";
 const SHELL = [
   "/",
   "/app.js",
