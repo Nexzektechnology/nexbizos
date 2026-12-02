@@ -18,6 +18,8 @@ Let Hostinger assign the port. Confirm the data directory is writable by the Nod
 
 Enable auto-deployment for `main` in hPanel. Check that a GitHub push triggers a successful deployment, then verify HTTPS, `/healthz`, the web app manifest, login and a controlled POS transaction. Check that the same workspace and transaction survive the next successful deploy. Keep real customer records out of preview deployments and use a separate database directory for a preview if you enable one.
 
+If the hosting plan's GitHub connection belongs to a different account, the repository's **Verify release** workflow can deploy instead. After the initial Hostinger upload and runtime configuration, add a Hostinger API token as the `HOSTINGER_API_TOKEN` GitHub Actions repository secret. Run **Verify release** from `main` once to check the connection. Later pushes to `main` automatically deploy after the application and Docker verification job succeeds. The workflow only uploads the tracked runtime files and uses the existing website's runtime configuration. Rotate the secret before the Hostinger token expires. Use one automatic deployment method per site.
+
 Schedule verified snapshots of `nexbizos.sqlite` using the existing `scripts/backup.mjs` command and Hostinger's Node.js cron with the production environment loaded. Store copies on private storage outside the hosting account. A code rollback in hPanel uses the same database, so verify that any schema change supports rollback before releasing it.
 
 See [Hostinger Node.js deployment and GitHub auto-deployment](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) and [Hostinger Node.js cron jobs](https://www.hostinger.com/support/how-to-run-cron-jobs-for-node-js-websites-at-hostinger/).

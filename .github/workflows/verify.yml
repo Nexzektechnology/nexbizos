@@ -2,6 +2,7 @@ name: Verify release
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -26,3 +27,52 @@ jobs:
           exit 1
       - name: Verify production Compose configuration
         run: NEXBIZOS_DOMAIN=example.test docker compose config --quiet
+  hostinger:
+    if: github.repository == 'Nexzektechnology/nexbizos' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: application
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: hostinger-production
+      cancel-in-progress: false
+    env:
+      HOSTINGER_DOMAIN: nexbizos.nexzektechnology.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check deployment credentials
+        id: credentials
+        env:
+          HOSTINGER_API_TOKEN: ${{ secrets.HOSTINGER_API_TOKEN }}
+        run: |
+          if [[ -z "$HOSTINGER_API_TOKEN" ]]; then
+            echo "::warning::Hostinger deployment is inactive until HOSTINGER_API_TOKEN is configured."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Prepare the verified release
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          cli_archive="$RUNNER_TEMP/hostinger-7.3.0-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/hostinger/api-cli/releases/download/v7.3.0/hostinger-7.3.0-linux-amd64.tar.gz \
+            --output "$cli_archive"
+          echo "24512908d587ab10dd2d766e8b64b59a5996c780314b42b4169112a55703b887  $cli_archive" | sha256sum --check
+          tar -xzf "$cli_archive" -C "$RUNNER_TEMP" hostinger
+          mkdir "$RUNNER_TEMP/nexbizos-release"
+          git archive HEAD package.json server.js web brand scripts/backup.mjs | tar -xf - -C "$RUNNER_TEMP/nexbizos-release"
+      - name: Deploy the tested commit
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          HOSTINGER_API_TOKEN: ${{ secrets.HOSTINGER_API_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/nexbizos-release"
+          "$RUNNER_TEMP/hostinger" up . --domain "$HOSTINGER_DOMAIN" --source upload \
+            --type nodejs --app-type other --package-manager npm --node-version 24 \
+            --entry-file server.js --no-input --yes --format json --message "NEXBIZOS ${GITHUB_SHA:0:12}"
+      - name: Verify public health and installable app
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --max-time 15 \
+            "https://$HOSTINGER_DOMAIN/healthz" | jq -e '.status == "ok"'
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --max-time 15 \
+            "https://$HOSTINGER_DOMAIN/manifest.webmanifest" | jq -e '.display == "standalone"'
