@@ -1,6 +1,28 @@
-# Docker deployment
+# Production deployment
 
-## Release scope
+## Hostinger managed Node.js
+
+In hPanel, create a **Web App** and import `Nexzektechnology/nexbizos` from GitHub. Use branch `main`, repository root, the **Other** framework preset, Node.js 24, npm and entry file `server.js`. Keep the build command and output directory empty. Use one app with one SQLite database on the hosting account.
+
+Set these runtime variables before the first deployment.
+
+| Variable | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `HOST` | `0.0.0.0` |
+| `NEXBIZOS_ORIGIN` | The exact public HTTPS origin, without a trailing slash |
+| `NEXBIZOS_DATA_DIR` | An absolute path in the hosting account outside `hbuilds` and `public_html`, such as `/home/USER/domains/DOMAIN/nexbizos-data` |
+| `NEXBIZOS_ALLOW_REGISTRATION` | `0` to pause onboarding or `1` to accept new workspaces |
+
+Let Hostinger assign the port. Confirm the data directory is writable by the Node.js process and remains private. Hostinger places each deployed build in a separate directory and moves its live symlink on successful deploys. The explicit data directory keeps workspace records and sessions available across updates and restarts.
+
+Enable auto-deployment for `main` in hPanel. Check that a GitHub push triggers a successful deployment, then verify HTTPS, `/healthz`, the web app manifest, login and a controlled POS transaction. Check that the same workspace and transaction survive the next successful deploy. Keep real customer records out of preview deployments and use a separate database directory for a preview if you enable one.
+
+Schedule verified snapshots of `nexbizos.sqlite` using the existing `scripts/backup.mjs` command and Hostinger's Node.js cron with the production environment loaded. Store copies on private storage outside the hosting account. A code rollback in hPanel uses the same database, so verify that any schema change supports rollback before releasing it.
+
+See [Hostinger Node.js deployment and GitHub auto-deployment](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) and [Hostinger Node.js cron jobs](https://www.hostinger.com/support/how-to-run-cron-jobs-for-node-js-websites-at-hostinger/).
+
+## Docker deployment
 
 This release provides the connected business workflows listed in [implementation status](roadmap.md). Run one application instance against its own persistent SQLite volume. The Caddy service terminates HTTPS and forwards to the private application service. This deployment targets a Docker host with persistent local disks, a public IP, inbound ports 80 and 443, and DNS for a domain you control.
 
@@ -16,7 +38,7 @@ The named `business-data` volume stores accounts, sessions and business records.
 
 ## Verification and operations
 
-`docker compose ps` shows service health. `docker compose logs --tail=100 app proxy` shows recent startup and proxy messages. `GET /healthz` checks that the application can query its database. The production application requires an exact HTTPS `NEXBIZOS_ORIGIN` and automatically uses secure session cookies. Compose derives the origin from the configured domain.
+`docker compose ps` shows service health. `docker compose logs --tail=100 app proxy` shows recent startup and proxy messages. `GET /healthz` checks that the application can query its database. The production application requires an exact HTTPS `NEXBIZOS_ORIGIN` and an absolute `NEXBIZOS_DATA_DIR`. It automatically uses secure session cookies. Compose derives the origin from the configured domain, and the image sets the data path to the mounted volume.
 
 GitHub Actions checks JavaScript syntax, integration tests, the application Docker build, container health and Compose configuration on every push and pull request. The application serves its source directly. The Docker image is its deployable build artifact.
 

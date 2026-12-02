@@ -7,7 +7,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { readFileSync, mkdirSync } from "node:fs";
-import { resolve, extname } from "node:path";
+import { resolve, extname, isAbsolute } from "node:path";
 
 const root = import.meta.dirname;
 const production = process.env.NODE_ENV === "production";
@@ -24,8 +24,12 @@ if (
 }
 const secureCookie = production || process.env.NEXBIZOS_SECURE_COOKIE === "1";
 const brand = JSON.parse(readFileSync(resolve(root, "brand/brand.json")));
-const dataDir = process.env.NEXBIZOS_DATA_DIR || resolve(root, ".data");
-mkdirSync(dataDir, { recursive: true });
+const configuredDataDir = process.env.NEXBIZOS_DATA_DIR;
+if (production && (!configuredDataDir || !isAbsolute(configuredDataDir))) {
+  throw new Error("Set NEXBIZOS_DATA_DIR to an absolute path on persistent storage before starting production.");
+}
+const dataDir = configuredDataDir || resolve(root, ".data");
+mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(resolve(dataDir, "nexbizos.sqlite"));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS businesses(id TEXT PRIMARY KEY,name TEXT NOT NULL,currency TEXT NOT NULL);
@@ -762,7 +766,8 @@ export const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     const path = url.pathname;
     if (path === "/healthz" && req.method === "GET") {
-      db.prepare("SELECT 1").get();
+      res.setHeader("Cache-Control", "no-store");
+      db.prepare("SELECT id FROM businesses LIMIT 1").get();
       send({ status: "ok" });
       return;
     }

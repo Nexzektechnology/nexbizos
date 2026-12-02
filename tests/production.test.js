@@ -20,7 +20,7 @@ test('production origin, secure sessions, invalid bodies and registration contro
   async function stop(){const done=new Promise(resolve=>child.once('exit',resolve));child.kill();await done;}
   try {
     let base=await start();
-    const health=await fetch(base+'/healthz');assert.equal(health.status,200);assert.deepEqual(await health.json(),{status:'ok'});
+    const health=await fetch(base+'/healthz');assert.equal(health.status,200);assert.equal(health.headers.get('cache-control'),'no-store');assert.deepEqual(await health.json(),{status:'ok'});
     const manifestResponse=await fetch(base+'/manifest.webmanifest');
     assert.match(manifestResponse.headers.get('content-type'),/manifest\+json/);
     const manifest=await manifestResponse.json();
@@ -43,5 +43,6 @@ test('production origin, secure sessions, invalid bodies and registration contro
     assert.equal((await send({...registration,email:'closed@example.test'})).status,403);
     await stop();
     await assert.rejects(start({NEXBIZOS_ORIGIN:'http://example.test'}),/exited before startup/);
+    await assert.rejects(start({NEXBIZOS_DATA_DIR:'.data'}),/exited before startup/);
   } finally {if(child?.exitCode===null)await stop();rmSync(directory,{recursive:true,force:true});}
 });
