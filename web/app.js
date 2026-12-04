@@ -8,6 +8,9 @@ import {
 const app = document.querySelector("#app");
 const modal = document.querySelector("#modal");
 let state;
+let billingState;
+let billingBusy = false;
+let expiryTimer;
 let page =
   new URLSearchParams(location.search).get("mode") === "pos"
     ? "commerce"
@@ -150,6 +153,12 @@ async function api(path, data) {
   const result = await response.json();
   serverAvailable = true;
   connectionStatus();
+  if (response.status === 402 && result.billing) {
+    billingState = result.billing;
+    state = null;
+    modal.close();
+    showBilling();
+  }
   if (response.status === 401 && state) {
     modal.close();
     state = null;
@@ -166,6 +175,9 @@ async function api(path, data) {
 }
 async function refresh() {
   state = await api("/api/state");
+  billingState = state.billing;
+  clearTimeout(expiryTimer);
+  expiryTimer = setTimeout(() => refresh().catch(() => {}), Math.min(2147483647, Math.max(1000, billingState.accessUntil - Date.now() + 100)));
   const identity = `${state.business.id}:${state.user.id}`;
   if (basketOwner !== identity) {
     basketOwner = identity;
@@ -227,8 +239,42 @@ function select(label, name, options) {
 function option(value, label) {
   return `<option value="${escape(value)}">${escape(label)}</option>`;
 }
+function billingCard() {
+  const b = billingState;
+  const message = b.status === "paid" ? `Paid access until ${date(b.paidUntil)}.` : b.status === "trial" ? `Your free trial ends ${new Date(b.trialEnd).toLocaleString()}.` : "Your trial or paid period has ended. Subscribe to reopen your workspace.";
+  return `<section class="card billing-card"><span class="pill ${b.active ? "green" : ""}">${escape(b.status === "trial" ? "7-day free trial" : b.status === "paid" ? "Subscription active" : "Subscription required")}</span><h2>₦10,000 <small>/ month</small></h2><p>${escape(message)}</p><p>Monthly card payments are processed securely by Paystack. Subscribing starts your paid month immediately. Cancel future renewals through Manage subscription; access continues until your paid period ends.</p>${b.canManage ? `<div class="form-actions">${b.status !== "paid" && b.configured ? button("Subscribe with Paystack", "subscribe") : ""}${b.hasSubscription || b.status === "paid" ? button("Manage subscription", "manage-subscription", "secondary") : ""}${b.pendingReference ? button("I have paid — check payment", "verify-payment", "secondary") : ""}${button("Refresh status", "billing-refresh", "secondary")}</div>${!b.configured ? '<p class="form-error">Payment activation is pending. Please contact NEXBIZOS support.</p>' : ""}` : "<p>Ask your workspace owner to manage the subscription.</p>"}<p class="footer-note">Your business records are retained when access expires. No card details are stored in NEXBIZOS.</p><p id="billing-message" role="status"></p></section>`;
+}
+function showBilling() {
+  app.innerHTML = `<div class="billing-page">${brandMark()}<h1>Your NEXBIZOS subscription</h1>${billingCard()}<div class="form-actions">${billingState.active && state ? button("Back to workspace", "billing-back", "secondary") : ""}${button("Sign out", "logout", "quiet")}</div></div>`;
+}
+async function billingAction(name) {
+  if (billingBusy) return;
+  billingBusy = true;
+  const buttons = [...app.querySelectorAll("button")];
+  buttons.forEach(button => button.disabled = true);
+  try {
+    if (name === "subscribe" || name === "manage-subscription") {
+      const result = await api(name === "subscribe" ? "/api/billing/checkout" : "/api/billing/manage", {});
+      location.assign(result.url);
+    } else {
+      if (name === "verify-payment") {
+        const ref = new URLSearchParams(location.search).get("reference") || billingState.pendingReference;
+        await api("/api/billing/verify", { reference: ref });
+        history.replaceState({}, "", location.pathname);
+      }
+      await refresh();
+    }
+  } catch (error) {
+    const target = document.querySelector("#billing-message");
+    if (target) target.textContent = error.message;
+    else if (error.status !== 402) notice(error.message);
+  } finally {
+    billingBusy = false;
+    buttons.forEach(button => button.disabled = false);
+  }
+}
 function auth(register = false) {
-  app.innerHTML = `<div class="auth"><section class="auth-story">${brandMark()}<h1>Your entire business.<br>One intelligent system.</h1><p>Bring your sales, stock, customers and cash flow together. Make your next business decision with clarity.</p><div class="auth-footer">SELL. MANAGE. AUTOMATE. GROW.<br><br>${escape(brand.endorsement)}</div></section><section class="auth-form"><h2>${register ? "Create your workspace" : "Welcome back"}</h2><p class="muted">${register ? "Start with your business details." : "Sign in to your business workspace."}</p><form id="auth-form">${register ? field("Business name", "business", "text", "", 'required autocomplete="organization"') + field("Your name", "name", "text", "", 'required autocomplete="name"') : ""}${field("Email address", "email", "email", "", 'required autocomplete="username"')}${field("Password", "password", "password", "", 'required minlength="12" maxlength="200" autocomplete="' + (register ? "new-password" : "current-password") + '"')}${register ? select("Business currency", "currency", ["NGN", "USD", "GBP", "EUR", "GHS", "KES"].map((c) => option(c, c)).join("")) + "<small>Currency is fixed for this workspace so existing transactions stay consistent.</small>" : ""}<p class="form-error" role="alert"></p><button class="button" type="submit">${register ? "Create workspace" : "Sign in"}</button></form><div class="switch">${register ? "Already have a workspace?" : "New to NEXBIZOS?"} <button class="button quiet" data-action="${register ? "login" : "register"}">${register ? "Sign in" : "Create a workspace"}</button></div></section></div>`;
+  app.innerHTML = `<div class="auth"><section class="auth-story">${brandMark()}<h1>Your entire business.<br>One intelligent system.</h1><p>Bring your sales, stock, customers and cash flow together. Make your next business decision with clarity.</p><div class="auth-footer">SELL. MANAGE. AUTOMATE. GROW.<br><br>${escape(brand.endorsement)}</div></section><section class="auth-form"><h2>${register ? "Create your workspace" : "Welcome back"}</h2><p class="muted">${register ? "Try NEXBIZOS free for 7 days. Then ₦10,000/month through Paystack. No card is required for the trial." : "Sign in to your business workspace."}</p><form id="auth-form">${register ? field("Business name", "business", "text", "", 'required autocomplete="organization"') + field("Your name", "name", "text", "", 'required autocomplete="name"') : ""}${field("Email address", "email", "email", "", 'required autocomplete="username"')}${field("Password", "password", "password", "", 'required minlength="12" maxlength="200" autocomplete="' + (register ? "new-password" : "current-password") + '"')}${register ? select("Business currency", "currency", ["NGN", "USD", "GBP", "EUR", "GHS", "KES"].map((c) => option(c, c)).join("")) + "<small>Currency is fixed for this workspace so existing transactions stay consistent.</small>" : ""}<p class="form-error" role="alert"></p><button class="button" type="submit">${register ? "Create workspace" : "Sign in"}</button></form><div class="switch">${register ? "Already have a workspace?" : "New to NEXBIZOS?"} <button class="button quiet" data-action="${register ? "login" : "register"}">${register ? "Sign in" : "Create a workspace"}</button></div></section></div>`;
   document.querySelector("#auth-form").onsubmit = async (event) => {
     event.preventDefault();
     const form = event.target;
@@ -264,7 +310,7 @@ function render() {
   const visible = navigation.filter(
     ([key]) => !(["team", "audit", "purchases"].includes(key) && !canManage()),
   );
-  app.innerHTML = `<div class="layout ${terminalMode ? "terminal-mode" : ""}"><aside class="sidebar">${brandMark()}<div class="nav-label">WORKSPACE</div><nav>${visible.map(([key, icon, label]) => `<button class="nav-button ${key === page ? "active" : ""}" data-page="${key}"><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join("")}</nav><div class="sidebar-bottom">${escape(brand.endorsement)}<br><span class="muted">Business workspace</span></div></aside><div><header class="topbar"><button class="mobile-menu" data-action="menu" aria-label="Toggle navigation">☰</button><div class="business-title">${escape(state.business.name)}</div><div class="account"><span class="avatar">${escape(state.user.name.slice(0, 1).toUpperCase())}</span><div>${escape(state.user.name)}<br><small>${escape(state.user.role)}</small></div>${button(terminalMode ? "Workspace" : "Terminal mode", "terminal", "secondary")}${button("Sign out", "logout", "quiet")}</div></header><div id="connection-status" class="connection-banner" role="status" hidden></div><main class="content" id="main">${views[page]()}</main></div></div>`;
+  app.innerHTML = `<div class="layout ${terminalMode ? "terminal-mode" : ""}"><aside class="sidebar">${brandMark()}<div class="nav-label">WORKSPACE</div><nav>${visible.map(([key, icon, label]) => `<button class="nav-button ${key === page ? "active" : ""}" data-page="${key}"><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join("")}</nav><div class="sidebar-bottom">${escape(brand.endorsement)}<br><span class="muted">Business workspace</span></div></aside><div><header class="topbar"><button class="mobile-menu" data-action="menu" aria-label="Toggle navigation">☰</button><div class="business-title">${escape(state.business.name)}</div><div class="account"><span class="avatar">${escape(state.user.name.slice(0, 1).toUpperCase())}</span><div>${escape(state.user.name)}<br><small>${escape(state.user.role)}</small></div>${button(terminalMode ? "Workspace" : "Terminal mode", "terminal", "secondary")}${button("Sign out", "logout", "quiet")}</div></header><div id="connection-status" class="connection-banner" role="status" hidden></div><div class="billing-banner"><span>${billingState.status === "trial" ? `Free trial ends ${date(billingState.trialEnd)}` : `Subscription paid until ${date(billingState.paidUntil)}`}</span>${button("Subscription", "billing", "secondary")}</div><main class="content" id="main">${views[page]()}</main></div></div>`;
   connectionStatus();
 }
 function heading(title, subtitle, action = "") {
@@ -538,7 +584,7 @@ const views = {
     return (
       heading("Settings", "Manage your account and workspace information.") +
       `<section class="card"><h2>Your account</h2><p>${escape(state.user.name)}<br>${escape(state.user.email)}</p>${button("Change password", "password", "secondary")}<p class="footer-note">Changing your password signs out your other sessions.</p></section>` +
-      deviceSettings()
+      billingCard() + deviceSettings()
     );
   },
   audit() {
@@ -745,6 +791,9 @@ async function confirmed(title, description, path, body) {
 }
 async function action(value) {
   const [name, key] = value.split(":");
+  if (["subscribe", "manage-subscription", "verify-payment", "billing-refresh"].includes(name)) return billingAction(name);
+  if (name === "billing") { billingState = (await api("/api/billing")).billing; showBilling(); return; }
+  if (name === "billing-back") { await refresh(); return; }
   if (name === "terminal") {
     terminalMode = !terminalMode;
     try {
@@ -806,6 +855,7 @@ async function action(value) {
   }
   if (name === "logout") {
     await api("/api/logout", {});
+    clearTimeout(expiryTimer);
     clearBasket();
     state = null;
     basketOwner = "";
@@ -1200,10 +1250,16 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
 }
 try {
   brand = await api("/api/brand");
+  if (new URLSearchParams(location.search).get("billing") === "return") {
+    billingState = (await api("/api/billing")).billing;
+    showBilling();
+    await billingAction("verify-payment");
+  } else {
   await refresh();
+  }
 } catch (error) {
   if (error.status === 401) auth();
-  else
+  else if (error.status !== 402)
     app.innerHTML = `<div class="error-screen"><h1>Workspace unavailable</h1><p>${escape(error.message)}</p><button class="button" data-action="reload">Try again</button></div>`;
 }
 document.addEventListener("click", (event) => {

@@ -59,7 +59,7 @@ jobs:
           echo "24512908d587ab10dd2d766e8b64b59a5996c780314b42b4169112a55703b887  $cli_archive" | sha256sum --check
           tar -xzf "$cli_archive" -C "$RUNNER_TEMP" hostinger
           mkdir "$RUNNER_TEMP/nexbizos-release"
-          git archive HEAD package.json server.js web brand scripts/backup.mjs | tar -xf - -C "$RUNNER_TEMP/nexbizos-release"
+          git archive HEAD package.json server.js billing.mjs web brand scripts/backup.mjs scripts/rolling-backup.mjs | tar -xf - -C "$RUNNER_TEMP/nexbizos-release"
       - name: Deploy the tested commit
         if: steps.credentials.outputs.ready == 'true'
         env:

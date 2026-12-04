@@ -2,9 +2,11 @@
 !Dockerfile
 !package.json
 !server.js
+!billing.mjs
 !web/
 !web/**
 !brand/
 !brand/**
 !scripts/
 !scripts/backup.mjs
+!scripts/rolling-backup.mjs

@@ -974,3 +974,11 @@ button:focus-visible {
 .receipt .cart-total strong {
   white-space: nowrap;
 }
+/* Subscription notices remain visible in both workspace and terminal mode. */
+.billing-page { max-width: 760px; margin: 3rem auto; padding: 1.5rem; }
+.billing-page .brand { color: #173968; }
+.billing-card { margin: 1.5rem 0; }
+.billing-card p { line-height: 1.65; }
+.billing-card h2 { font-size: 2rem; }
+.billing-card h2 small { font-size: 1rem; font-weight: 400; }
+.billing-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 1.5rem; background: #edf4ff; color: #173968; }

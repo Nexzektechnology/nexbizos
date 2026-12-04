@@ -9,6 +9,8 @@ services:
       PORT: 3100
       NEXBIZOS_ORIGIN: https://${NEXBIZOS_DOMAIN:?Set NEXBIZOS_DOMAIN in .env}
       NEXBIZOS_ALLOW_REGISTRATION: ${NEXBIZOS_ALLOW_REGISTRATION:-1}
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      PAYSTACK_PLAN_CODE: ${PAYSTACK_PLAN_CODE:-}
     volumes:
       - business-data:/app/.data
       - business-backups:/app/backups

@@ -20,6 +20,8 @@
 | Product domain, support and trademark clearance | Pending verification or commissioning |
 | Production preparation | Docker image, persistent Compose volumes, Caddy HTTPS, health endpoint, production origin enforcement and GitHub CI |
 | Database backups | Consistent live backup command with integrity verification |
+| Subscription billing | Seven-day trial enforcement and ₦10,000 monthly Paystack integration implemented and tested locally; live account activation and real-payment verification remain required |
+| Rolling backups | Production startup and daily snapshots with integrity checks and seven private weekday slots; Hostinger runtime verification remains required |
 | POS apps | Compiled Android development APK and unsigned Windows x64 package, plus browser installation support |
 | Checkout devices | Keyboard-mode barcode/SKU input, touch-friendly terminal mode, cash change and session basket recovery |
 | Receipt configuration | Thermal 58/76/80 mm, A4, A5, Letter and custom dimensions, margins, text size, business details and optional sections |

@@ -3,11 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check web/app.js && node --check web/sw.js && node --check web/receipt.js",
-    "test": "node --test tests/system.test.js tests/production.test.js tests/operations.test.js tests/receipt.test.js"
+    "check": "node --check server.js && node --check web/app.js && node --check web/sw.js && node --check web/receipt.js && node --check billing.mjs && node --check scripts/rolling-backup.mjs",
+    "test": "node --test tests/system.test.js tests/production.test.js tests/operations.test.js tests/receipt.test.js tests/billing.test.js tests/backup.test.js"
   }
 }

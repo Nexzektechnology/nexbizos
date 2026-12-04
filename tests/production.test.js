@@ -4,12 +4,13 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 
 test('production origin, secure sessions, invalid bodies and registration controls',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'nexbizos-production-'));
   let child;
   async function start(extra={}) {
-    child=spawn(process.execPath,['server.js'],{env:{...process.env,NODE_ENV:'production',PORT:'0',NEXBIZOS_ORIGIN:'https://example.test',NEXBIZOS_DATA_DIR:directory,...extra},stdio:['ignore','pipe','pipe']});
+    child=spawn(process.execPath,['server.js'],{env:{...process.env,NODE_ENV:'production',PORT:'0',NEXBIZOS_ORIGIN:'https://example.test',NEXBIZOS_DATA_DIR:directory,NEXBIZOS_BACKUP_DIR:join(directory,'backups'),...extra},stdio:['ignore','pipe','pipe']});
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(new Error('Production server startup timed out')),10000);
       child.stdout.on('data',chunk=>{const match=/127.0.0.1:(\d+)/.exec(chunk.toString());if(match){clearTimeout(timer);resolve(`http://127.0.0.1:${match[1]}`);}});
@@ -39,7 +40,25 @@ test('production origin, secure sessions, invalid bodies and registration contro
     assert.match(response.headers.get('set-cookie'),/HttpOnly; SameSite=Strict/);
     assert.equal(response.headers.get('strict-transport-security'),'max-age=31536000');
     assert.equal((await send(registration)).status,409);
-    await stop();base=await start({NEXBIZOS_ALLOW_REGISTRATION:'0'});
+    const cookie=response.headers.get('set-cookie').split(';')[0];
+    await stop();
+    const db=new DatabaseSync(join(directory,'nexbizos.sqlite'));
+    db.prepare('UPDATE subscriptions SET trial_end=?').run(Date.now()-1000);
+    db.close();
+    base=await start({NEXBIZOS_ALLOW_REGISTRATION:'0'});
+    const headers={Cookie:cookie,'Content-Type':'application/json',Origin:'https://example.test','Idempotency-Key':'expired-test'};
+    for(const path of ['/api/state','/api/export']) {
+      const denied=await fetch(base+path,{headers});
+      assert.equal(denied.status,402);
+      const payload=await denied.json();
+      assert.equal(payload.billing.status,'expired');
+      assert.equal(payload.products,undefined);
+    }
+    assert.equal((await fetch(base+'/api/products',{method:'POST',headers,body:'{}'})).status,402);
+    const billing=await fetch(base+'/api/billing',{headers});
+    assert.equal(billing.status,200);assert.equal((await billing.json()).billing.active,false);
+    assert.equal((await fetch(base+'/api/billing/checkout',{method:'POST',headers,body:'{}'})).status,503);
+    assert.equal((await fetch(base+'/api/logout',{method:'POST',headers,body:'{}'})).status,200);
     assert.equal((await send({...registration,email:'closed@example.test'})).status,403);
     await stop();
     await assert.rejects(start({NEXBIZOS_ORIGIN:'http://example.test'}),/exited before startup/);

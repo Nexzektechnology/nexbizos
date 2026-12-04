@@ -8,6 +8,8 @@ import {
 } from "node:crypto";
 import { readFileSync, mkdirSync } from "node:fs";
 import { resolve, extname, isAbsolute } from "node:path";
+import { createBilling } from "./billing.mjs";
+import { startRollingBackups } from "./scripts/rolling-backup.mjs";
 
 const root = import.meta.dirname;
 const production = process.env.NODE_ENV === "production";
@@ -52,6 +54,10 @@ if (
   db.exec("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
 }
 const now = () => new Date().toISOString();
+const billing = createBilling({ db, origin: configuredOrigin, production });
+const stopBackups = production
+  ? startRollingBackups(resolve(dataDir, "nexbizos.sqlite"), process.env.NEXBIZOS_BACKUP_DIR || resolve(dataDir, "../nexbizos-backups"))
+  : () => {};
 const id = () => randomUUID();
 const fail = (message, status = 400) => {
   throw Object.assign(new Error(message), { status });
@@ -260,6 +266,7 @@ function snapshot(user) {
   }
   return {
     user: { id: user.id, name: user.name, email: user.email, role: user.role },
+    billing: billing.status(user),
     business,
     products,
     sales,
@@ -731,7 +738,7 @@ function email(value) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result)) fail("Enter a valid email.");
   return result;
 }
-async function bodyOf(req) {
+async function rawBodyOf(req) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -739,9 +746,13 @@ async function bodyOf(req) {
     if (size > 100000) fail("Request is too large.", 413);
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+async function bodyOf(req) {
+  const raw = await rawBodyOf(req);
   let body;
   try {
-    body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    body = JSON.parse(raw.toString("utf8") || "{}");
   } catch {
     fail("Invalid JSON request.");
   }
@@ -844,6 +855,10 @@ export const server = http.createServer(async (req, res) => {
       return;
     }
     res.setHeader("Cache-Control", "no-store");
+    if (path === "/api/billing/webhook" && req.method === "POST") {
+      send(await billing.webhook(await rawBodyOf(req), req.headers["x-paystack-signature"]));
+      return;
+    }
     const allowedOrigin = configuredOrigin || `http://${req.headers.host}`;
     if (req.headers.origin && req.headers.origin !== allowedOrigin)
       fail("Origin rejected.", 403);
@@ -892,6 +907,7 @@ export const server = http.createServer(async (req, res) => {
             text(body.business, "business name"),
             currency,
           );
+          billing.enroll(tenant);
           db.prepare(
             "INSERT INTO users(id,tenant,email,name,password,role) VALUES(?,?,?,?,?,?)",
           ).run(
@@ -930,6 +946,22 @@ export const server = http.createServer(async (req, res) => {
       )
       .get(token || "", Date.now());
     if (!user) fail("Sign in to continue.", 401);
+    if (path === "/api/billing" && req.method === "GET") {
+      send({ billing: billing.status(user) });
+      return;
+    }
+    if (req.method === "POST" && ["/api/billing/checkout", "/api/billing/verify", "/api/billing/manage"].includes(path)) {
+      const body = await bodyOf(req);
+      if (path.endsWith("/checkout")) send(await billing.checkout(user));
+      else if (path.endsWith("/manage")) send(await billing.manage(user));
+      else send(await billing.verify(body.reference, user));
+      return;
+    }
+    const entitlement = billing.status(user);
+    if (!entitlement.active && !["/api/logout", "/api/password"].includes(path)) {
+      send({ error: "Your access has expired. Subscribe to continue.", billing: entitlement }, 402);
+      return;
+    }
     if (path === "/api/state" && req.method === "GET") {
       send(snapshot(user));
       return;
@@ -1025,6 +1057,7 @@ const pruneAttempts = setInterval(() => {
 }, 60000);
 pruneAttempts.unref();
 function shutdown() {
+  stopBackups();
   server.close(() => {
     db.close();
     process.exit(0);

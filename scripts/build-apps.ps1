@@ -12,7 +12,7 @@ function Invoke-Native([string]$command, [string[]]$nativeArguments) {
 # Build the Windows launcher and include the official installed Node runtime.
 $windowsPath = Join-Path $buildPath 'NEXBIZOS-Windows'
 New-Item -ItemType Directory -Path $windowsPath,(Join-Path $windowsPath 'runtime') | Out-Null
-foreach ($sourcePath in @('server.js','package.json','public','brand')) {
+foreach ($sourcePath in @('server.js','billing.mjs','package.json','web','brand','scripts')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $sourcePath) -Destination $windowsPath -Recurse
 }
 $nodePath = & node -p 'process.execPath'
